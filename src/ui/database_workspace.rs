@@ -1,10 +1,7 @@
-// Transitional feature boundary. The implementation is kept in the existing
-// file while responsibilities are moved into this directory incrementally.
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{
     ActiveTheme as _, Root, TitleBar,
     input::{InputState, TextareaState},
-    menu::PopupMenuItem,
 };
 use gpui_kit::{
     AppContext as _, Context, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -15,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(feature = "perf-overlay")]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use crate::domain::{
     connection::{ConnectionId, ConnectionStatus, ConnectionSummary},
@@ -25,13 +22,20 @@ use crate::domain::{
 };
 use crate::infrastructure::postgres::model::{PostgresConnectionProfile, PostgresSslMode};
 use crate::infrastructure::{ConnectionStore, CredentialStore, PostgresProvider, QueryResult};
-use crate::ui::{Notice, ObjectExplorer, homepage};
+use crate::ui::components::{
+    ConnectionEditor, LandingView, Notice, ObjectExplorer, TitlebarProps, render_landing,
+    render_titlebar,
+};
 
-mod connection_editor;
-mod connections;
-mod metadata;
-mod query;
-pub(crate) use connection_editor::ConnectionEditor;
+pub(crate) mod columns;
+pub(crate) mod connections;
+pub(crate) mod filter;
+pub(crate) mod layout;
+pub(crate) mod metadata;
+pub(crate) mod query;
+
+pub(crate) use columns::MoveDirection;
+pub(crate) use layout::WorkspaceLayoutProps;
 pub(crate) use query::is_inline_edit_type;
 
 pub(crate) const MAX_ENUM_MENU_OPTIONS: usize = 100;
@@ -53,7 +57,7 @@ pub struct DatabaseWorkspace {
     available_databases: Vec<String>,
     database_switch_loading: bool,
     notice: Option<Notice>,
-    connection_editor: Option<ConnectionEditor>,
+    pub(crate) connection_editor: Option<ConnectionEditor>,
     object_explorer: Option<ObjectExplorer>,
     pending_delete: Option<ConnectionId>,
     query_input: gpui_kit::Entity<TextareaState>,
@@ -103,12 +107,6 @@ pub struct DatabaseWorkspace {
     pub(crate) custom_column_widths: HashMap<(String, String, String), f32>,
     pub(crate) custom_column_order: HashMap<(String, String), Vec<String>>,
     pub(crate) pinned_columns: HashMap<(String, String), HashSet<String>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoveDirection {
-    Left,
-    Right,
 }
 
 struct ActiveCellEdit {
@@ -268,11 +266,11 @@ impl DatabaseWorkspace {
         connections::close_editor(self, cx);
     }
 
-    fn set_ssl_mode(&mut self, mode: PostgresSslMode, cx: &mut Context<Self>) {
+    pub(crate) fn set_ssl_mode(&mut self, mode: PostgresSslMode, cx: &mut Context<Self>) {
         connections::set_ssl_mode(self, mode, cx);
     }
 
-    fn test_connection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn test_connection(&mut self, cx: &mut Context<Self>) {
         connections::test_connection(self, cx);
     }
 
@@ -455,27 +453,11 @@ impl DatabaseWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let descending = match self.table_data_sort.as_ref() {
-            Some((current, descending)) if current == &column => !descending,
-            _ => false,
-        };
-        self.table_data_sort = Some((column, descending));
-        self.table_data_offset = 0;
-        if let Some((schema, table)) = self.selected_table.clone() {
-            query::preview_table_page(self, &schema, &table, window, cx);
-        }
+        filter::set_table_data_sort(self, column, window, cx);
     }
 
     pub(crate) fn apply_table_data_filter(&mut self, cx: &mut Context<Self>) {
-        let filter = self
-            .table_data_filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        self.table_data_filter = (!filter.is_empty()).then_some(filter);
-        self.refresh_table_data_filter_cache(cx);
-        cx.notify();
+        filter::apply_table_data_filter(self, cx);
     }
 
     pub(crate) fn set_table_data_filter_column(
@@ -483,9 +465,7 @@ impl DatabaseWorkspace {
         column: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.table_data_filter_column = column;
-        self.refresh_table_data_filter_cache(cx);
-        cx.notify();
+        filter::set_table_data_filter_column(self, column, cx);
     }
 
     #[cfg(test)]
@@ -573,42 +553,7 @@ impl DatabaseWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing = self
-            .table_column_filters
-            .iter()
-            .find(|filter| filter.column == column);
-        let default_operator = self
-            .query_result
-            .as_ref()
-            .and_then(|result| {
-                result
-                    .columns
-                    .iter()
-                    .position(|name| name == &column)
-                    .and_then(|index| result.column_types.get(index))
-            })
-            .is_some_and(|type_name| {
-                matches!(
-                    type_name.to_ascii_lowercase().as_str(),
-                    "text" | "varchar" | "bpchar" | "name" | "citext"
-                )
-            });
-        self.table_filter_editor_operator =
-            existing
-                .map(|filter| filter.operator)
-                .unwrap_or(if default_operator {
-                    TableFilterOperator::Contains
-                } else {
-                    TableFilterOperator::Equals
-                });
-        let value = existing
-            .and_then(|filter| filter.value.clone())
-            .unwrap_or_default();
-        self.table_filter_editor_column = Some(column);
-        self.table_filter_input.update(cx, |input, cx| {
-            input.set_value(value, window, cx);
-        });
-        cx.notify();
+        filter::open_table_filter_editor(self, column, window, cx);
     }
 
     pub(crate) fn set_table_filter_editor_operator(
@@ -616,8 +561,7 @@ impl DatabaseWorkspace {
         operator: TableFilterOperator,
         cx: &mut Context<Self>,
     ) {
-        self.table_filter_editor_operator = operator;
-        cx.notify();
+        filter::set_table_filter_editor_operator(self, operator, cx);
     }
 
     pub(crate) fn apply_table_column_filter(
@@ -625,29 +569,7 @@ impl DatabaseWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(column) = self.table_filter_editor_column.clone() else {
-            return;
-        };
-        let operator = self.table_filter_editor_operator;
-        let value = match operator {
-            TableFilterOperator::IsNull | TableFilterOperator::IsNotNull => None,
-            _ => Some(self.table_filter_input.read(cx).value().to_string()),
-        };
-        self.table_column_filters
-            .retain(|filter| filter.column != column);
-        self.table_column_filters.push(TableColumnFilter {
-            column,
-            operator,
-            value,
-        });
-        self.table_data_offset = 0;
-        self.active_cell_edit = None;
-        self.refresh_table_data_filter_cache(cx);
-        if let Some((schema, table)) = self.selected_table.clone() {
-            query::preview_table_page(self, &schema, &table, window, cx);
-        } else {
-            cx.notify();
-        }
+        filter::apply_table_column_filter(self, window, cx);
     }
 
     pub(crate) fn clear_table_column_filter(
@@ -656,15 +578,7 @@ impl DatabaseWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.table_column_filters
-            .retain(|filter| filter.column != column);
-        self.table_data_offset = 0;
-        self.active_cell_edit = None;
-        if let Some((schema, table)) = self.selected_table.clone() {
-            query::preview_table_page(self, &schema, &table, window, cx);
-        } else {
-            cx.notify();
-        }
+        filter::clear_table_column_filter(self, column, window, cx);
     }
 
     pub(crate) fn set_table_data_empty_filter(
@@ -672,54 +586,11 @@ impl DatabaseWorkspace {
         filter: Option<(String, bool)>,
         cx: &mut Context<Self>,
     ) {
-        self.table_data_empty_filter = filter;
-        self.refresh_table_data_filter_cache(cx);
-        cx.notify();
+        filter::set_table_data_empty_filter(self, filter, cx);
     }
 
     pub(crate) fn refresh_table_data_filter_cache(&mut self, cx: &mut Context<Self>) {
-        let generation = self
-            .filter_cache_generation
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        let filters_active =
-            self.table_data_filter.is_some() || self.table_data_empty_filter.is_some();
-        let Some(result) = self.query_result.clone().filter(|_| filters_active) else {
-            self.filtered_table_data_rows = None;
-            self.table_data_filter_pending = false;
-            return;
-        };
-
-        let filter = self.table_data_filter.clone();
-        let filter_column = self.table_data_filter_column.clone();
-        let empty_filter = self.table_data_empty_filter.clone();
-        let generation_guard = self.filter_cache_generation.clone();
-        self.filtered_table_data_rows = None;
-        self.table_data_filter_pending = true;
-
-        let task = cx.background_spawn(async move {
-            homepage::query::matching_row_indices_with_cancellation(
-                &result,
-                filter.as_deref(),
-                filter_column.as_deref(),
-                empty_filter.as_ref(),
-                usize::MAX,
-                || generation_guard.load(Ordering::Acquire) == generation,
-            )
-        });
-        cx.spawn(async move |this, cx| {
-            let filtered_rows = task.await;
-            this.update(cx, |workspace, cx| {
-                if workspace.filter_cache_generation.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                workspace.filtered_table_data_rows = filtered_rows.map(Rc::new);
-                workspace.table_data_filter_pending = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        filter::refresh_table_data_filter_cache(self, cx);
     }
 
     pub(crate) fn toggle_table_data_column(
@@ -728,120 +599,40 @@ impl DatabaseWorkspace {
         columns: &[String],
         cx: &mut Context<Self>,
     ) {
-        let is_hidden = self.hidden_table_data_columns.contains(column);
-        let visible_count = columns
-            .iter()
-            .filter(|name| !self.hidden_table_data_columns.contains(*name))
-            .count();
-        if !is_hidden && visible_count <= 1 {
-            return;
-        }
-        if is_hidden {
-            self.hidden_table_data_columns.remove(column);
-        } else {
-            self.hidden_table_data_columns.insert(column.to_owned());
-        }
-        cx.notify();
+        filter::toggle_table_data_column(self, column, columns, cx);
     }
 
     pub(crate) fn hide_table_data_column(&mut self, column: &str, cx: &mut Context<Self>) {
-        if let Some(result) = self.query_result.as_ref() {
-            let cols = result.columns.clone();
-            self.toggle_table_data_column(column, &cols, cx);
-        }
+        filter::hide_table_data_column(self, column, cx);
     }
 
     pub(crate) fn table_key(&self) -> (String, String) {
-        if let Some((schema, table)) = &self.selected_table {
-            (schema.clone(), table.clone())
-        } else if let Some(table) = self.query_result.as_ref().and_then(|r| r.editable.as_ref()) {
-            (table.schema.clone(), table.table.clone())
-        } else {
-            (String::new(), String::new())
-        }
+        columns::table_key(self)
     }
 
     pub(crate) fn pinned_columns_for(&self, schema: &str, table: &str) -> HashSet<String> {
-        if let Some(pinned) = self
-            .pinned_columns
-            .get(&(schema.to_string(), table.to_string()))
-        {
-            pinned.clone()
-        } else {
-            let mut default_set = HashSet::new();
-            if let Some(editable) = self
-                .query_result
-                .as_ref()
-                .and_then(|result| result.editable.as_ref())
-            {
-                let schema_matches = schema.is_empty() || editable.schema == schema;
-                let table_matches = table.is_empty() || editable.table == table;
-                if schema_matches
-                    && table_matches
-                    && !editable.primary_key_columns.is_empty()
-                    && editable.primary_key_columns.len() <= 2
-                {
-                    for pk in &editable.primary_key_columns {
-                        default_set.insert(pk.clone());
-                    }
-                }
-            }
-            default_set
-        }
+        columns::pinned_columns_for(self, schema, table)
     }
 
     #[allow(dead_code)]
     pub(crate) fn is_column_pinned(&self, schema: &str, table: &str, column: &str) -> bool {
-        self.pinned_columns_for(schema, table).contains(column)
+        columns::is_column_pinned(self, schema, table, column)
     }
 
     pub(crate) fn custom_column_order_for(&self, schema: &str, table: &str) -> Option<&[String]> {
-        self.custom_column_order
-            .get(&(schema.to_string(), table.to_string()))
-            .map(Vec::as_slice)
+        columns::custom_column_order_for(self, schema, table)
     }
 
     pub(crate) fn set_column_width(&mut self, schema: &str, table: &str, column: &str, width: f32) {
-        let clamped = width.clamp(80.0, 500.0);
-        self.custom_column_widths.insert(
-            (schema.to_string(), table.to_string(), column.to_string()),
-            clamped,
-        );
-        self.refresh_result_column_widths();
+        columns::set_column_width(self, schema, table, column, width);
     }
 
     pub(crate) fn autofit_column_width(&mut self, schema: &str, table: &str, column: &str) {
-        let Some(result) = self.query_result.as_ref() else {
-            return;
-        };
-        let Some(column_index) = result.columns.iter().position(|c| c == column) else {
-            return;
-        };
-        let column_type = result
-            .column_types
-            .get(column_index)
-            .map(String::as_str)
-            .unwrap_or_default();
-        let mut max_chars = column.len().max(column_type.len());
-        for row in result.rows.iter().take(100) {
-            if let Some(cell) = row.get(column_index) {
-                let cell_len = cell.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-                max_chars = max_chars.max(cell_len);
-            }
-        }
-        let computed_width = (max_chars as f32 * 8.5 + 48.0).clamp(80.0, 500.0);
-        self.set_column_width(schema, table, column, computed_width);
+        columns::autofit_column_width(self, schema, table, column);
     }
 
     pub(crate) fn toggle_pin_column(&mut self, schema: &str, table: &str, column: &str) {
-        let key = (schema.to_string(), table.to_string());
-        let mut pinned = self.pinned_columns_for(schema, table);
-        if pinned.contains(column) {
-            pinned.remove(column);
-        } else {
-            pinned.insert(column.to_string());
-        }
-        self.pinned_columns.insert(key, pinned);
+        columns::toggle_pin_column(self, schema, table, column);
     }
 
     pub(crate) fn move_column(
@@ -851,26 +642,7 @@ impl DatabaseWorkspace {
         column: &str,
         direction: MoveDirection,
     ) {
-        let key = (schema.to_string(), table.to_string());
-        let mut order = self.custom_column_order.remove(&key).unwrap_or_else(|| {
-            self.query_result
-                .as_ref()
-                .map(|r| r.columns.clone())
-                .unwrap_or_default()
-        });
-        if let Some(pos) = order.iter().position(|c| c == column) {
-            match direction {
-                MoveDirection::Left if pos > 0 => {
-                    order.swap(pos, pos - 1);
-                }
-                MoveDirection::Right if pos + 1 < order.len() => {
-                    order.swap(pos, pos + 1);
-                }
-                _ => {}
-            }
-        }
-        self.custom_column_order.insert(key, order);
-        self.refresh_result_column_widths();
+        columns::move_column(self, schema, table, column, direction);
     }
 
     pub(crate) fn reorder_column(
@@ -880,70 +652,19 @@ impl DatabaseWorkspace {
         column: &str,
         target_index: usize,
     ) {
-        let key = (schema.to_string(), table.to_string());
-        let mut order = self.custom_column_order.remove(&key).unwrap_or_else(|| {
-            self.query_result
-                .as_ref()
-                .map(|r| r.columns.clone())
-                .unwrap_or_default()
-        });
-        if let Some(pos) = order.iter().position(|c| c == column) {
-            let col = order.remove(pos);
-            let target = target_index.min(order.len());
-            order.insert(target, col);
-        }
-        self.custom_column_order.insert(key, order);
-        self.refresh_result_column_widths();
+        columns::reorder_column(self, schema, table, column, target_index);
     }
 
     pub(crate) fn reset_column_layout(&mut self, schema: &str, table: &str) {
-        self.custom_column_widths
-            .retain(|(s, t, _), _| s != schema || t != table);
-        self.custom_column_order
-            .remove(&(schema.to_string(), table.to_string()));
-        self.pinned_columns
-            .remove(&(schema.to_string(), table.to_string()));
-        self.refresh_result_column_widths();
+        columns::reset_column_layout(self, schema, table);
     }
 
     pub(crate) fn refresh_result_column_widths(&mut self) {
-        let Some(result) = self.query_result.as_ref() else {
-            self.result_column_widths = Rc::new(Vec::new());
-            return;
-        };
-        let (schema, table) = self.table_key();
-        let widths = result
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                if let Some(custom) =
-                    self.custom_column_widths
-                        .get(&(schema.clone(), table.clone(), column.clone()))
-                {
-                    *custom
-                } else {
-                    crate::ui::home::query::table_column_width(
-                        column,
-                        result
-                            .column_types
-                            .get(index)
-                            .map(String::as_str)
-                            .unwrap_or_default(),
-                    )
-                }
-            })
-            .collect();
-        self.result_column_widths = Rc::new(widths);
+        columns::refresh_result_column_widths(self);
     }
 
     pub(crate) fn clear_table_data_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.table_data_filter_input.update(cx, |state, cx| {
-            state.set_value(String::new(), window, cx);
-        });
-        self.table_data_filter = None;
-        self.refresh_table_data_filter_cache(cx);
-        cx.notify();
+        filter::clear_table_data_filter(self, window, cx);
     }
 
     pub(crate) fn scroll_to_top(&self) {
@@ -1101,6 +822,14 @@ impl DatabaseWorkspace {
         metadata::refresh_table_list(self, cx);
     }
 
+    pub(crate) fn clear_table_filters(&mut self, cx: &mut Context<Self>) {
+        self.table_schema_filter = None;
+        self.table_type_filter = None;
+        self.table_page_offset = 0;
+        self.table_page_cursors = vec![None];
+        metadata::refresh_table_list(self, cx);
+    }
+
     pub(crate) fn previous_table_page(&mut self, cx: &mut Context<Self>) {
         self.table_page_offset = self.table_page_offset.saturating_sub(self.table_page_limit);
         metadata::refresh_table_list(self, cx);
@@ -1126,41 +855,6 @@ pub(crate) enum QueryDockTab {
     Results,
 }
 
-fn ssl_menu_item(
-    label: &'static str,
-    description: &'static str,
-    mode: PostgresSslMode,
-    selected: PostgresSslMode,
-    workspace: gpui_kit::Entity<DatabaseWorkspace>,
-) -> PopupMenuItem {
-    PopupMenuItem::new(format!("{label}  ·  {description}"))
-        .checked(mode == selected)
-        .on_click(move |_, _, cx| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.set_ssl_mode(mode, cx);
-            });
-        })
-}
-
-fn ssl_label(mode: PostgresSslMode) -> String {
-    match mode {
-        PostgresSslMode::Disable => "disable",
-        PostgresSslMode::Prefer => "prefer",
-        PostgresSslMode::Require => "require",
-    }
-    .into()
-}
-
-fn ssl_description(mode: PostgresSslMode) -> &'static str {
-    match mode {
-        PostgresSslMode::Disable => "Plaintext connection; use only on a trusted network",
-        PostgresSslMode::Prefer => {
-            "TLS when available; plaintext fallback only when the server declines TLS"
-        }
-        PostgresSslMode::Require => "Trusted TLS connection required",
-    }
-}
-
 impl Render for DatabaseWorkspace {
     fn render(
         &mut self,
@@ -1182,18 +876,20 @@ impl Render for DatabaseWorkspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(TitleBar::new().child(homepage::render_titlebar(
+            .child(TitleBar::new().child(render_titlebar(
                 cx,
-                selected_connection,
-                &self.connections,
-                connected,
-                self.server_version.as_deref(),
-                self.active_database.as_deref(),
-                &self.available_databases,
-                self.database_switch_loading,
-                &self.global_search,
-                self.table_sidebar_visible,
-                self.sql_console_expanded,
+                TitlebarProps {
+                    selected_connection,
+                    connections: &self.connections,
+                    connected,
+                    server_version: self.server_version.as_deref(),
+                    active_database: self.active_database.as_deref(),
+                    available_databases: &self.available_databases,
+                    database_switch_loading: self.database_switch_loading,
+                    global_search: &self.global_search,
+                    sidebar_visible: self.table_sidebar_visible,
+                    sql_console_expanded: self.sql_console_expanded,
+                },
             )))
             .child({
                 let (key_schema, key_table) = self.table_key();
@@ -1219,42 +915,44 @@ impl Render for DatabaseWorkspace {
                             selected_connection.map(|c| c.name.as_str()),
                         )
                         .into_any_element();
-                    let workspace = homepage::render_workspace(
+                    let workspace = layout::render_workspace(
                         cx,
-                        self.notice.as_ref(),
-                        self.selected_table.as_ref(),
-                        &self.query_input,
-                        self.query_result.as_deref(),
-                        self.result_column_widths.clone(),
-                        self.query_running,
-                        self.write_confirmation_sql.is_some(),
-                        self.table_data_offset,
-                        self.table_data_limit,
-                        self.table_data_has_next,
-                        self.table_data_sort.as_ref(),
-                        &self.table_data_filter_input,
-                        self.table_data_filter.as_deref(),
-                        self.table_data_filter_column.clone(),
-                        self.table_data_empty_filter.clone(),
-                        self.filtered_table_data_rows.clone(),
-                        self.table_data_filter_pending,
-                        self.hidden_table_data_columns.clone(),
-                        &self.table_result_scroll,
-                        &self.table_result_horizontal_scroll,
-                        compact_layout,
-                        self.query_dock_tab,
-                        &self.table_column_filters,
-                        self.active_cell_edit(),
-                        Some((
-                            self.table_filter_editor_column.clone(),
-                            self.table_filter_editor_operator,
-                            self.table_filter_input.clone(),
-                        )),
-                        self.sql_console_expanded,
-                        self.table_preview_loading,
-                        self.table_preview_error.as_deref(),
-                        &pinned_columns,
-                        custom_order.as_deref(),
+                        WorkspaceLayoutProps {
+                            notice: self.notice.as_ref(),
+                            selected_table: self.selected_table.as_ref(),
+                            query_input: &self.query_input,
+                            query_result: self.query_result.as_deref(),
+                            result_column_widths: self.result_column_widths.clone(),
+                            query_running: self.query_running,
+                            write_confirmation_pending: self.write_confirmation_sql.is_some(),
+                            table_data_offset: self.table_data_offset,
+                            table_data_limit: self.table_data_limit,
+                            table_data_has_next: self.table_data_has_next,
+                            table_data_sort: self.table_data_sort.as_ref(),
+                            table_data_filter_input: &self.table_data_filter_input,
+                            table_data_filter: self.table_data_filter.as_deref(),
+                            table_data_filter_column: self.table_data_filter_column.clone(),
+                            table_data_empty_filter: self.table_data_empty_filter.clone(),
+                            filtered_table_data_rows: self.filtered_table_data_rows.clone(),
+                            table_data_filter_pending: self.table_data_filter_pending,
+                            hidden_table_data_columns: self.hidden_table_data_columns.clone(),
+                            table_result_scroll: &self.table_result_scroll,
+                            table_result_horizontal_scroll: &self.table_result_horizontal_scroll,
+                            compact_layout,
+                            query_dock_tab: self.query_dock_tab,
+                            table_column_filters: &self.table_column_filters,
+                            active_cell_edit: self.active_cell_edit(),
+                            table_filter_editor: Some((
+                                self.table_filter_editor_column.clone(),
+                                self.table_filter_editor_operator,
+                                self.table_filter_input.clone(),
+                            )),
+                            sql_console_expanded: self.sql_console_expanded,
+                            table_preview_loading: self.table_preview_loading,
+                            table_preview_error: self.table_preview_error.as_deref(),
+                            pinned_columns: &pinned_columns,
+                            custom_column_order: custom_order.as_deref(),
+                        },
                     )
                     .into_any_element();
                     if compact_layout {
@@ -1271,9 +969,9 @@ impl Render for DatabaseWorkspace {
                         layout.child(workspace).into_any_element()
                     }
                 } else {
-                    homepage::render(
+                    render_landing(
                         cx,
-                        homepage::HomepageView {
+                        LandingView {
                             connections: &self.connections,
                             selected_connection,
                             connection_editor: self.connection_editor.as_ref(),
@@ -1282,11 +980,6 @@ impl Render for DatabaseWorkspace {
                             notice: self.notice.as_ref(),
                             connected,
                             server_version: self.server_version.as_deref(),
-                            query_input: &self.query_input,
-                            query_result: self.query_result.as_deref(),
-                            result_column_widths: self.result_column_widths.clone(),
-                            query_running: self.query_running,
-                            write_confirmation_pending: self.write_confirmation_sql.is_some(),
                         },
                     )
                     .into_any_element()

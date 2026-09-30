@@ -11,23 +11,26 @@ use std::collections::BTreeMap;
 use crate::domain::connection::ConnectionSummary;
 use crate::ui::DatabaseWorkspace;
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct TitlebarProps<'a> {
+    pub(crate) selected_connection: Option<&'a ConnectionSummary>,
+    pub(crate) connections: &'a [ConnectionSummary],
+    pub(crate) connected: bool,
+    pub(crate) server_version: Option<&'a str>,
+    pub(crate) active_database: Option<&'a str>,
+    pub(crate) available_databases: &'a [String],
+    pub(crate) database_switch_loading: bool,
+    pub(crate) global_search: &'a gpui_kit::Entity<InputState>,
+    pub(crate) sidebar_visible: bool,
+    pub(crate) sql_console_expanded: bool,
+}
+
 pub(crate) fn render(
     cx: &mut Context<DatabaseWorkspace>,
-    selected_connection: Option<&ConnectionSummary>,
-    connections: &[ConnectionSummary],
-    connected: bool,
-    server_version: Option<&str>,
-    active_database: Option<&str>,
-    available_databases: &[String],
-    database_switch_loading: bool,
-    global_search: &gpui_kit::Entity<InputState>,
-    sidebar_visible: bool,
-    sql_console_expanded: bool,
+    props: TitlebarProps<'_>,
 ) -> impl IntoElement {
     let workspace = cx.entity();
     let conn_workspace = workspace.clone();
-    let left_zone = if sidebar_visible {
+    let left_zone = if props.sidebar_visible {
         h_flex()
             .w(px(260.))
             .h_full()
@@ -113,13 +116,14 @@ pub(crate) fn render(
                                 .xsmall()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Database))
                                 .label(
-                                    selected_connection
+                                    props
+                                        .selected_connection
                                         .map(|connection| connection.name.clone())
                                         .unwrap_or_else(|| "No connection".to_owned()),
                                 )
                                 .dropdown_caret(true)
                                 .dropdown_menu({
-                                    let connections = connections.to_owned();
+                                    let connections = props.connections.to_owned();
                                     move |menu, _, _| {
                                         connections.clone().into_iter().fold(
                                             menu,
@@ -151,10 +155,10 @@ pub(crate) fn render(
                         )
                         .child(database_selector(
                             workspace.clone(),
-                            connected,
-                            active_database,
-                            available_databases,
-                            database_switch_loading,
+                            props.connected,
+                            props.active_database,
+                            props.available_databases,
+                            props.database_switch_loading,
                         )),
                 )
                 .child(div().flex_1())
@@ -168,7 +172,7 @@ pub(crate) fn render(
                                 .w(px(220.))
                                 .items_center()
                                 .gap_1()
-                                .child(Input::new(global_search).xsmall().flex_1())
+                                .child(Input::new(props.global_search).xsmall().flex_1())
                                 .child(
                                     Button::new("global-table-search")
                                         .ghost()
@@ -190,17 +194,20 @@ pub(crate) fn render(
                                 .bg(cx.theme().accent)
                                 .border_1()
                                 .border_color(cx.theme().border)
-                                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(if connected {
-                                    cx.theme().success
-                                } else {
-                                    cx.theme().muted_foreground
-                                }))
+                                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(
+                                    if props.connected {
+                                        cx.theme().success
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    },
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(if connected {
-                                            server_version
+                                        .child(if props.connected {
+                                            props
+                                                .server_version
                                                 .map(|v| format!("Connected · PG {v}"))
                                                 .unwrap_or_else(|| "Connected".to_owned())
                                         } else {
@@ -213,8 +220,8 @@ pub(crate) fn render(
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Terminal))
-                                .selected(sql_console_expanded)
-                                .tooltip(if sql_console_expanded {
+                                .selected(props.sql_console_expanded)
+                                .tooltip(if props.sql_console_expanded {
                                     "Hide SQL Console"
                                 } else {
                                     "Show SQL Console"

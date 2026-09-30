@@ -4,7 +4,7 @@ use crate::domain::database_object::{TableRelationType, TableSummary};
 use crate::ui::DatabaseWorkspace;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputState},
     list::ListItem,
@@ -663,6 +663,7 @@ fn filter_menu(
     Button::new("table-filter-menu")
         .ghost()
         .xsmall()
+        .selected(filter_count > 0)
         .icon(Icon::new(gpui_kit::assets::IconName::ListFilter))
         .tooltip(if filter_count == 0 {
             "Filter by schema or type"
@@ -857,8 +858,7 @@ fn render_filter_chips(
                 .label("Clear")
                 .on_click(move |_, _, cx| {
                     workspace.update(cx, |workspace, cx| {
-                        workspace.set_table_schema_filter(None, cx);
-                        workspace.set_table_type_filter(None, cx);
+                        workspace.clear_table_filters(cx);
                     })
                 })
                 .into_any_element()
@@ -869,5 +869,5 @@ fn render_filter_chips(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/object_explorer.rs"]
+#[path = "../../../tests/unit/ui/components/object_explorer.rs"]
 mod tests;

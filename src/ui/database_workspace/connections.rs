@@ -1,10 +1,10 @@
-use super::connection_editor::missing_required_fields_message;
-use super::{ConnectionEditor, DatabaseWorkspace};
+use super::DatabaseWorkspace;
 use crate::domain::connection::ConnectionSummary;
 use crate::infrastructure::postgres::model::PostgresConnectionProfile;
 use crate::infrastructure::postgres::model::{PostgresServerInfo, PostgresSslMode};
 use crate::infrastructure::{DatabaseError, PostgresProvider};
 use crate::ui::Notice;
+use crate::ui::components::connection_editor::{ConnectionEditor, missing_required_fields_message};
 use gpui_kit::{AppContext as _, Context, Window};
 use std::time::{SystemTime, UNIX_EPOCH};
 

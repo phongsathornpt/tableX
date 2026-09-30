@@ -1,636 +1,175 @@
-use super::*;
-mod row;
+use std::rc::Rc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use row::render_result_row;
+use gpui_kit::base::h_flex;
+use gpui_kit::base::v_flex;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    input::{Input, InputState},
+};
+use gpui_kit::{
+    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px, uniform_list,
+};
+
+use crate::domain::query::{TableColumnFilter, TableFilterOperator};
+use crate::infrastructure::QueryResult;
+use crate::infrastructure::postgres::sql::quote_identifier;
+use crate::ui::DatabaseWorkspace;
+use crate::ui::database_workspace::ActiveCellEditView;
+
+pub(crate) mod cell_editor;
+pub(crate) mod filter_dialog;
+pub(crate) mod header;
+pub(crate) mod pagination;
+pub(crate) mod row;
+
 pub(crate) use row::table_column_width;
+
 #[cfg(test)]
 pub(crate) use row::{
     flatten_cell_preview, is_inline_editable_cell, is_mono_column_type, result_cell_value,
     visible_cell_prefix,
 };
 
-use crate::ui::database_workspace::MoveDirection;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
-use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, DragMoveEvent, ElementId, Render, SharedString, Window,
-};
+pub(crate) const TABLE_CELL_PREVIEW_CHARS: usize = 160;
 
-#[derive(Clone)]
-struct ColumnDragGhost {
-    column: String,
+#[cfg(test)]
+pub(crate) static EAGER_CELL_TOOLTIPS_FOR_BENCHMARK: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static ROW_SQL_ACTIONS_FOR_BENCHMARK: AtomicBool = AtomicBool::new(true);
+#[cfg(test)]
+pub(crate) static RESULT_ROW_RENDER_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static RESULT_CELL_RENDER_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_eager_cell_tooltips_for_benchmark(enabled: bool) {
+    EAGER_CELL_TOOLTIPS_FOR_BENCHMARK.store(enabled, Ordering::Relaxed);
 }
 
-impl Render for ColumnDragGhost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().primary)
-            .text_color(cx.theme().primary_foreground)
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .shadow_md()
-            .child(self.column.clone())
+#[cfg(test)]
+pub(crate) fn set_row_sql_actions_for_benchmark(enabled: bool) {
+    ROW_SQL_ACTIONS_FOR_BENCHMARK.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_render_counts_for_benchmark() {
+    RESULT_ROW_RENDER_COUNT.store(0, Ordering::Relaxed);
+    RESULT_CELL_RENDER_COUNT.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn render_counts_for_benchmark() -> (usize, usize) {
+    (
+        RESULT_ROW_RENDER_COUNT.load(Ordering::Relaxed),
+        RESULT_CELL_RENDER_COUNT.load(Ordering::Relaxed),
+    )
+}
+
+pub(crate) fn contains_ascii_case_insensitive(value: &str, pattern: &str) -> bool {
+    let value = value.as_bytes();
+    let pattern = pattern.as_bytes();
+    pattern.is_empty()
+        || value.windows(pattern.len()).any(|window| {
+            window
+                .iter()
+                .zip(pattern)
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        })
+}
+
+pub(crate) struct AsciiCaseInsensitiveMatcher {
+    pattern: Vec<u8>,
+    prefix_lengths: Vec<usize>,
+}
+
+impl AsciiCaseInsensitiveMatcher {
+    pub(crate) fn new(pattern: &str) -> Self {
+        let pattern = pattern
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let mut prefix_lengths = vec![0; pattern.len()];
+        let mut prefix_length = 0;
+        for index in 1..pattern.len() {
+            while prefix_length > 0 && pattern[index] != pattern[prefix_length] {
+                prefix_length = prefix_lengths[prefix_length - 1];
+            }
+            if pattern[index] == pattern[prefix_length] {
+                prefix_length += 1;
+            }
+            prefix_lengths[index] = prefix_length;
+        }
+        Self {
+            pattern,
+            prefix_lengths,
+        }
+    }
+
+    pub(crate) fn contains(&self, value: &str) -> bool {
+        if self.pattern.is_empty() {
+            return true;
+        }
+        let value = value.as_bytes();
+        let mut matched = 0;
+        for byte in value {
+            let lower = byte.to_ascii_lowercase();
+            while matched > 0 && lower != self.pattern[matched] {
+                matched = self.prefix_lengths[matched - 1];
+            }
+            if lower == self.pattern[matched] {
+                matched += 1;
+                if matched == self.pattern.len() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
-#[derive(Clone)]
-struct EmptyDragPreview;
-
-impl Render for EmptyDragPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
+pub(crate) struct DataGridProps<'a> {
+    pub(crate) result: Option<&'a QueryResult>,
+    pub(crate) column_widths: Rc<Vec<f32>>,
+    pub(crate) table_data_offset: usize,
+    pub(crate) table_data_limit: usize,
+    pub(crate) table_data_has_next: bool,
+    pub(crate) query_running: bool,
+    pub(crate) table_data_sort: Option<&'a (String, bool)>,
+    pub(crate) table_data_filter_input: Option<&'a Entity<InputState>>,
+    pub(crate) table_data_filter: Option<&'a str>,
+    pub(crate) filter_column: Option<String>,
+    pub(crate) empty_filter: Option<(String, bool)>,
+    pub(crate) cached_filtered_row_indices: Option<Rc<Vec<usize>>>,
+    pub(crate) filter_pending: bool,
+    pub(crate) hidden_columns: std::collections::HashSet<String>,
+    pub(crate) result_scroll: Option<&'a gpui_kit::UniformListScrollHandle>,
+    pub(crate) horizontal_scroll: Option<&'a gpui_kit::ScrollHandle>,
+    pub(crate) workspace_layout: bool,
+    pub(crate) table_column_filters: &'a [TableColumnFilter],
+    pub(crate) active_cell_edit: Option<ActiveCellEditView>,
+    pub(crate) table_filter_editor:
+        Option<(Option<String>, TableFilterOperator, Entity<InputState>)>,
+    pub(crate) table_preview_loading: bool,
+    pub(crate) table_preview_error: Option<&'a str>,
+    pub(crate) selected_table: Option<&'a (String, String)>,
+    pub(crate) pinned_columns: &'a std::collections::HashSet<String>,
+    pub(crate) custom_column_order: Option<&'a [String]>,
 }
 
-#[derive(Clone)]
-struct ResizeColumnDrag {
-    schema: String,
-    table: String,
-    column: String,
-    initial_width: f32,
-    start_x: Rc<std::cell::Cell<Option<f32>>>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_column_menu(
-    menu: PopupMenu,
-    workspace: Entity<DatabaseWorkspace>,
-    schema: String,
-    table: String,
-    column_name: String,
-    is_pinned: bool,
-    col_pos: usize,
-    total_columns: usize,
-) -> PopupMenu {
-    let pin_workspace = workspace.clone();
-    let pin_schema = schema.clone();
-    let pin_table = table.clone();
-    let pin_column = column_name.clone();
-    let pin_label = if is_pinned {
-        "Unpin column"
-    } else {
-        "Pin column"
-    };
-
-    let autofit_workspace = workspace.clone();
-    let autofit_schema = schema.clone();
-    let autofit_table = table.clone();
-    let autofit_column = column_name.clone();
-
-    let move_left_workspace = workspace.clone();
-    let move_left_schema = schema.clone();
-    let move_left_table = table.clone();
-    let move_left_column = column_name.clone();
-
-    let move_right_workspace = workspace.clone();
-    let move_right_schema = schema.clone();
-    let move_right_table = table.clone();
-    let move_right_column = column_name.clone();
-
-    let hide_workspace = workspace.clone();
-    let hide_column = column_name.clone();
-
-    let copy_column = column_name;
-
-    menu.item(PopupMenuItem::new(pin_label).on_click(move |_, _, cx| {
-        pin_workspace.update(cx, |this, _| {
-            this.toggle_pin_column(&pin_schema, &pin_table, &pin_column);
-        });
-    }))
-    .item(
-        PopupMenuItem::new("Auto-fit width").on_click(move |_, _, cx| {
-            autofit_workspace.update(cx, |this, _| {
-                this.autofit_column_width(&autofit_schema, &autofit_table, &autofit_column);
-            });
-        }),
-    )
-    .item(PopupMenuItem::separator())
-    .item(
-        PopupMenuItem::new("Move Left")
-            .disabled(col_pos == 0)
-            .on_click(move |_, _, cx| {
-                move_left_workspace.update(cx, |this, _| {
-                    this.move_column(
-                        &move_left_schema,
-                        &move_left_table,
-                        &move_left_column,
-                        MoveDirection::Left,
-                    );
-                });
-            }),
-    )
-    .item(
-        PopupMenuItem::new("Move Right")
-            .disabled(col_pos + 1 >= total_columns)
-            .on_click(move |_, _, cx| {
-                move_right_workspace.update(cx, |this, _| {
-                    this.move_column(
-                        &move_right_schema,
-                        &move_right_table,
-                        &move_right_column,
-                        MoveDirection::Right,
-                    );
-                });
-            }),
-    )
-    .item(PopupMenuItem::separator())
-    .item(PopupMenuItem::new("Hide Column").on_click(move |_, _, cx| {
-        hide_workspace.update(cx, |this, cx| {
-            this.hide_table_data_column(&hide_column, cx);
-        });
-    }))
-    .item(
-        PopupMenuItem::new("Copy Column Name").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy_column.clone()));
-        }),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_header_cell(
-    index: usize,
-    result: &QueryResult,
-    column_widths: &[f32],
-    schema: &str,
-    table: &str,
-    is_pinned: bool,
-    col_pos: usize,
-    total_columns: usize,
-    table_data_sort: Option<&(String, bool)>,
-    table_column_filters: &[TableColumnFilter],
-    table_filter_editor: Option<&(Option<String>, TableFilterOperator, Entity<InputState>)>,
-    workspace: &Entity<DatabaseWorkspace>,
+pub(crate) fn render_result_grid(
     cx: &mut Context<DatabaseWorkspace>,
-) -> Option<AnyElement> {
-    let column = result.columns.get(index)?;
-    let column_type = result
-        .column_types
-        .get(index)
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_owned());
-    let sortable = result.editable.is_some();
-    let sort_direction = if sortable {
-        table_data_sort.and_then(|(sorted_column, descending)| {
-            (sorted_column == column).then_some(*descending)
-        })
-    } else {
-        None
-    };
-    let is_sorted = sort_direction.is_some();
-    let column_width = column_widths.get(index).copied().unwrap_or(120.0);
-    let column_name = column.clone();
-    let sort_workspace = workspace.clone();
-    let filter_workspace = workspace.clone();
-    let filter_column_name = column.clone();
-    let filter_is_active = table_column_filters
-        .iter()
-        .any(|filter| filter.column == *column);
-    let enum_values = result
-        .column_enum_values
-        .get(index)
-        .and_then(Option::as_ref)
-        .filter(|values| values.len() <= MAX_ENUM_MENU_OPTIONS)
-        .cloned()
-        .unwrap_or_default();
-    let operators = table_filter_operators(&column_type);
-    let filter_button = Button::new(format!("filter-column-{index}"))
-        .ghost()
-        .xsmall()
-        .icon(Icon::new(gpui_kit::assets::IconName::ListFilter))
-        .selected(filter_is_active)
-        .accessibility_label(if filter_is_active {
-            format!("Edit filter for {column}")
-        } else {
-            format!("Filter {column}")
-        })
-        .tooltip(if filter_is_active {
-            format!("Edit filter for {column}")
-        } else {
-            format!("Filter {column}")
-        });
-    let filter_control = if result.editable.is_some() {
-        let content_filter_editor = table_filter_editor.cloned();
-        Popover::new(format!("column-filter-popover-{index}"))
-            .trigger(filter_button)
-            .on_open_change({
-                let workspace = filter_workspace.clone();
-                let column = filter_column_name.clone();
-                move |open, window, cx| {
-                    if *open {
-                        workspace.update(cx, |this, cx| {
-                            this.open_table_filter_editor(column.clone(), window, cx)
-                        });
-                    }
-                }
-            })
-            .content(move |_, _window, _cx| {
-                let Some((editing_column, selected_operator, input)) =
-                    content_filter_editor.clone()
-                else {
-                    return div().into_any_element();
-                };
-                if editing_column.as_deref() != Some(filter_column_name.as_str()) {
-                    return div().into_any_element();
-                }
-                let operator_label = table_filter_operator_label(selected_operator);
-                let menu_workspace = filter_workspace.clone();
-                let menu_operators = operators.clone();
-                let operator_menu = Button::new(format!("filter-operator-{index}"))
-                    .outline()
-                    .small()
-                    .dropdown_caret(true)
-                    .label(operator_label)
-                    .dropdown_menu(move |menu, _, _| {
-                        menu_operators.iter().fold(menu, |menu, (operator, label)| {
-                            let workspace = menu_workspace.clone();
-                            let operator_value = *operator;
-                            menu.item(
-                                PopupMenuItem::new(*label)
-                                    .checked(operator_value == selected_operator)
-                                    .on_click(move |_, _, cx| {
-                                        workspace.update(cx, |this, cx| {
-                                            this.set_table_filter_editor_operator(
-                                                operator_value,
-                                                cx,
-                                            )
-                                        });
-                                    }),
-                            )
-                        })
-                    });
-                let is_null_operator = matches!(
-                    selected_operator,
-                    TableFilterOperator::IsNull | TableFilterOperator::IsNotNull
-                );
-                let apply_workspace = filter_workspace.clone();
-                let clear_workspace = filter_workspace.clone();
-                let clear_column = filter_column_name.clone();
-                let value_control = if enum_values.is_empty() {
-                    Input::new(&input).w_full().into_any_element()
-                } else {
-                    let values_for_menu = enum_values.clone();
-                    let workspace_for_value = filter_workspace.clone();
-                    h_flex()
-                        .gap_1()
-                        .child(Input::new(&input).flex_1())
-                        .child(
-                            Button::new(format!("enum-filter-values-{index}"))
-                                .outline()
-                                .small()
-                                .dropdown_caret(true)
-                                .label("Values")
-                                .dropdown_menu(move |menu, _, _| {
-                                    values_for_menu.iter().fold(menu, |menu, value| {
-                                        let workspace = workspace_for_value.clone();
-                                        let value = value.clone();
-                                        menu.item(PopupMenuItem::new(value.clone()).on_click(
-                                            move |_, window, cx| {
-                                                workspace.update(cx, |this, cx| {
-                                                    this.set_table_filter_input(
-                                                        value.clone(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        ))
-                                    })
-                                }),
-                        )
-                        .into_any_element()
-                };
-                v_flex()
-                    .w(px(272.))
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Filter {filter_column_name}")),
-                    )
-                    .child(operator_menu)
-                    .child(if is_null_operator {
-                        div().into_any_element()
-                    } else {
-                        value_control
-                    })
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                Button::new(format!("clear-column-filter-{index}"))
-                                    .ghost()
-                                    .small()
-                                    .label("Clear")
-                                    .on_click(move |_, window, cx| {
-                                        clear_workspace.update(cx, |this, cx| {
-                                            this.clear_table_column_filter(
-                                                &clear_column,
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new(format!("apply-column-filter-{index}"))
-                                    .primary()
-                                    .small()
-                                    .label("Apply")
-                                    .on_click(move |_, window, cx| {
-                                        apply_workspace.update(cx, |this, cx| {
-                                            this.apply_table_column_filter(window, cx)
-                                        });
-                                    }),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .into_any_element()
-    } else {
-        div().w(px(0.)).into_any_element()
-    };
-    let sort_accessibility_label = match (sortable, sort_direction) {
-        (false, _) => {
-            format!("{column_name}, {column_type}. Sorting is unavailable for query results.")
-        }
-        (true, Some(true)) => {
-            format!("Sort by {column_name}, currently descending. Activate to sort ascending.")
-        }
-        (true, Some(false)) => {
-            format!("Sort by {column_name}, currently ascending. Activate to sort descending.")
-        }
-        (true, None) => format!("Sort by {column_name} ascending."),
-    };
-    let sort_tooltip = if sortable {
-        match sort_direction {
-            Some(true) => format!("{column_name} · {column_type} · Sorted descending"),
-            Some(false) => format!("{column_name} · {column_type} · Sorted ascending"),
-            None => format!("{column_name} · {column_type} · Sort ascending"),
-        }
-    } else {
-        format!("{column_name} · {column_type} · Sort with SQL ORDER BY")
-    };
-    let sort_indicator = match sort_direction {
-        Some(true) => "↓",
-        Some(false) => "↑",
-        None => "",
-    };
-    let column_label = v_flex()
-        .w_full()
-        .min_w(px(0.))
-        .gap_0()
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.))
-                .text_sm()
-                .font_weight(if is_sorted {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(column_name.clone()),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .min_w(px(0.))
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(column_type.clone()),
-                )
-                .child(if is_sorted {
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().primary)
-                        .child(sort_indicator)
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                }),
-        );
-    let sort_control = if sortable {
-        Button::new(format!("sort-column-{index}"))
-            .ghost()
-            .flex_1()
-            .min_w(px(0.))
-            .small()
-            .h(px(56.))
-            .justify_start()
-            .px_1()
-            .accessibility_label(sort_accessibility_label)
-            .tooltip(sort_tooltip)
-            .child(column_label)
-            .on_click(move |_, window, cx| {
-                sort_workspace.update(cx, |this, cx| {
-                    this.set_table_data_sort(column_name.clone(), window, cx)
-                })
-            })
-            .into_any_element()
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(56.))
-            .px_1()
-            .items_center()
-            .child(column_label)
-            .into_any_element()
-    };
-
-    let menu_workspace = workspace.clone();
-    let menu_schema = schema.to_string();
-    let menu_table = table.to_string();
-    let menu_column = column.clone();
-    let column_menu_btn = Button::new(format!("column-menu-{index}"))
-        .ghost()
-        .xsmall()
-        .icon(Icon::new(gpui_kit::assets::IconName::Ellipsis))
-        .tooltip("Column options")
-        .dropdown_menu({
-            let ws = menu_workspace;
-            let s = menu_schema;
-            let t = menu_table;
-            let c = menu_column;
-            move |menu, _, _| {
-                build_column_menu(
-                    menu,
-                    ws.clone(),
-                    s.clone(),
-                    t.clone(),
-                    c.clone(),
-                    is_pinned,
-                    col_pos,
-                    total_columns,
-                )
-            }
-        });
-
-    let start_x = Rc::new(std::cell::Cell::new(None));
-    let resize_drag = ResizeColumnDrag {
-        schema: schema.to_string(),
-        table: table.to_string(),
-        column: column.clone(),
-        initial_width: column_width,
-        start_x: start_x.clone(),
-    };
-    let resize_workspace = workspace.clone();
-    let autofit_workspace = workspace.clone();
-    let autofit_schema = schema.to_string();
-    let autofit_table = table.to_string();
-    let autofit_col = column.clone();
-    let resize_handle = div()
-        .id(ElementId::from(SharedString::from(format!(
-            "col-resize-{index}"
-        ))))
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(px(-3.))
-        .w(px(7.))
-        .cursor_col_resize()
-        .on_drag(resize_drag, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-        .on_drag_move(move |event: &DragMoveEvent<ResizeColumnDrag>, _, cx| {
-            let (schema, table, column, new_width) = {
-                let drag = event.drag(cx);
-                let current_x = event.event.position.x.as_f32();
-                let start = match drag.start_x.get() {
-                    Some(s) => s,
-                    None => {
-                        drag.start_x.set(Some(current_x));
-                        current_x
-                    }
-                };
-                let delta = current_x - start;
-                let new_width = (drag.initial_width + delta).clamp(80.0, 500.0);
-                (
-                    drag.schema.clone(),
-                    drag.table.clone(),
-                    drag.column.clone(),
-                    new_width,
-                )
-            };
-            resize_workspace.update(cx, |this, _| {
-                this.set_column_width(&schema, &table, &column, new_width);
-            });
-        })
-        .on_click(move |event, _, cx| {
-            if event.click_count() >= 2 {
-                autofit_workspace.update(cx, |this, _| {
-                    this.autofit_column_width(&autofit_schema, &autofit_table, &autofit_col);
-                });
-            }
-        });
-
-    let reorder_workspace = workspace.clone();
-    let reorder_schema = schema.to_string();
-    let reorder_table = table.to_string();
-    let reorder_col_name = column.clone();
-    let right_click_ws = workspace.clone();
-    let right_click_schema = schema.to_string();
-    let right_click_table = table.to_string();
-    let right_click_col = column.clone();
-
-    let cell = h_flex()
-        .id(ElementId::from(SharedString::from(format!(
-            "header-cell-{index}"
-        ))))
-        .relative()
-        .w(px(column_width))
-        .h(px(56.))
-        .flex_shrink_0()
-        .items_center()
-        .gap_0()
-        .on_drag(
-            ColumnDragGhost {
-                column: column.clone(),
-            },
-            |ghost, _, _, cx| cx.new(|_| ghost.clone()),
-        )
-        .drag_over::<ColumnDragGhost>(|style, _, _, cx| {
-            style.border_l(px(2.)).border_color(cx.theme().primary)
-        })
-        .on_drop(move |ghost: &ColumnDragGhost, _, cx| {
-            if ghost.column != reorder_col_name {
-                reorder_workspace.update(cx, |this, _| {
-                    this.reorder_column(&reorder_schema, &reorder_table, &ghost.column, col_pos);
-                });
-            }
-        })
-        .child(sort_control)
-        .child(
-            h_flex()
-                .items_center()
-                .gap_0()
-                .child(filter_control)
-                .child(column_menu_btn),
-        )
-        .child(resize_handle)
-        .context_menu(move |menu, _, _| {
-            build_column_menu(
-                menu,
-                right_click_ws.clone(),
-                right_click_schema.clone(),
-                right_click_table.clone(),
-                right_click_col.clone(),
-                is_pinned,
-                col_pos,
-                total_columns,
-            )
-        });
-
-    Some(cell.into_any_element())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_result(
-    cx: &mut Context<DatabaseWorkspace>,
-    result: Option<&QueryResult>,
-    column_widths: Rc<Vec<f32>>,
-    table_data_offset: usize,
-    table_data_limit: usize,
-    table_data_has_next: bool,
-    query_running: bool,
-    table_data_sort: Option<&(String, bool)>,
-    table_data_filter_input: Option<&Entity<InputState>>,
-    table_data_filter: Option<&str>,
-    filter_column: Option<String>,
-    empty_filter: Option<(String, bool)>,
-    cached_filtered_row_indices: Option<Rc<Vec<usize>>>,
-    filter_pending: bool,
-    hidden_columns: std::collections::HashSet<String>,
-    result_scroll: Option<&gpui_kit::UniformListScrollHandle>,
-    horizontal_scroll: Option<&gpui_kit::ScrollHandle>,
-    workspace_layout: bool,
-    table_column_filters: &[TableColumnFilter],
-    active_cell_edit: Option<crate::ui::database_workspace::ActiveCellEditView>,
-    table_filter_editor: Option<(Option<String>, TableFilterOperator, Entity<InputState>)>,
-    table_preview_loading: bool,
-    table_preview_error: Option<&str>,
-    selected_table: Option<&(String, String)>,
-    pinned_columns: &std::collections::HashSet<String>,
-    custom_column_order: Option<&[String]>,
+    props: DataGridProps<'_>,
 ) -> impl IntoElement {
     let workspace = cx.entity();
-    let Some(result) = result else {
-        if table_preview_loading {
-            let label = if let Some((schema, table)) = selected_table {
+    let Some(result) = props.result else {
+        if props.table_preview_loading {
+            let label = if let Some((schema, table)) = props.selected_table {
                 format!("Loading {schema}.{table}…")
             } else {
                 "Loading table preview…".to_string()
@@ -661,7 +200,7 @@ pub(crate) fn render_result(
                 .into_any_element();
         }
 
-        if let Some(error) = table_preview_error {
+        if let Some(error) = props.table_preview_error {
             let retry_workspace = workspace.clone();
             return v_flex()
                 .size_full()
@@ -725,7 +264,7 @@ pub(crate) fn render_result(
                     .text_color(cx.theme().muted_foreground)
                     .child("Choose an object from the navigator to inspect its rows."),
             );
-        if workspace_layout {
+        if props.workspace_layout {
             empty_state = empty_state.flex_1().min_h(px(0.));
         } else {
             empty_state = empty_state
@@ -736,11 +275,13 @@ pub(crate) fn render_result(
         }
         return empty_state.into_any_element();
     };
+
     #[cfg(test)]
     let eager_cell_tooltips = EAGER_CELL_TOOLTIPS_FOR_BENCHMARK.load(Ordering::Relaxed);
     #[cfg(not(test))]
     let eager_cell_tooltips = false;
-    let (current_schema, current_table) = if let Some((schema, table)) = selected_table {
+
+    let (current_schema, current_table) = if let Some((schema, table)) = props.selected_table {
         (schema.clone(), table.clone())
     } else if let Some(editable) = result.editable.as_ref() {
         (editable.schema.clone(), editable.table.clone())
@@ -750,7 +291,7 @@ pub(crate) fn render_result(
 
     let mut ordered_indices = Vec::with_capacity(result.columns.len());
     let mut seen_indices = std::collections::HashSet::new();
-    if let Some(custom_order) = custom_column_order {
+    if let Some(custom_order) = props.custom_column_order {
         for name in custom_order {
             if let Some(idx) = result
                 .columns
@@ -772,35 +313,36 @@ pub(crate) fn render_result(
     let mut scrollable_indices = Vec::new();
     for &idx in &ordered_indices {
         let col_name = &result.columns[idx];
-        if hidden_columns.contains(col_name) {
+        if props.hidden_columns.contains(col_name) {
             continue;
         }
-        if pinned_columns.contains(col_name) {
+        if props.pinned_columns.contains(col_name) {
             pinned_indices.push(idx);
         } else {
             scrollable_indices.push(idx);
         }
     }
 
-    let pinned_gutter_width = if workspace_layout { 40.0 } else { 0.0 };
+    let pinned_gutter_width = if props.workspace_layout { 40.0 } else { 0.0 };
     let total_pinned_width = pinned_gutter_width
         + pinned_indices
             .iter()
-            .map(|&idx| column_widths.get(idx).copied().unwrap_or(120.0))
+            .map(|&idx| props.column_widths.get(idx).copied().unwrap_or(120.0))
             .sum::<f32>();
 
-    let scroll_offset_x = horizontal_scroll
-        .filter(|_| workspace_layout)
+    let scroll_offset_x = props
+        .horizontal_scroll
+        .filter(|_| props.workspace_layout)
         .map(|s| (-s.offset().x.as_f32()).max(0.0))
         .unwrap_or(0.0);
 
     let (visible_scrollable_indices, leading_column_width, trailing_column_width) =
         visible_column_window_with_pinned(
             &scrollable_indices,
-            &column_widths,
+            &props.column_widths,
             total_pinned_width,
-            workspace_layout,
-            horizontal_scroll,
+            props.workspace_layout,
+            props.horizontal_scroll,
         );
 
     let total_columns = result.columns.len();
@@ -814,18 +356,18 @@ pub(crate) fn render_result(
     scrollable_headers =
         scrollable_headers.children(visible_scrollable_indices.iter().enumerate().filter_map(
             |(col_pos, &index)| {
-                render_header_cell(
+                header::render_header_cell(
                     index,
                     result,
-                    &column_widths,
+                    &props.column_widths,
                     &current_schema,
                     &current_table,
                     false,
                     pinned_indices.len() + col_pos,
                     total_columns,
-                    table_data_sort,
-                    table_column_filters,
-                    table_filter_editor.as_ref(),
+                    props.table_data_sort,
+                    props.table_column_filters,
+                    props.table_filter_editor.as_ref(),
                     &workspace,
                     cx,
                 )
@@ -835,7 +377,7 @@ pub(crate) fn render_result(
         scrollable_headers =
             scrollable_headers.child(div().w(px(trailing_column_width)).flex_shrink_0());
     }
-    if result.editable.is_some() && !workspace_layout {
+    if result.editable.is_some() && !props.workspace_layout {
         scrollable_headers = scrollable_headers.child(
             div()
                 .w(px(112.))
@@ -868,7 +410,7 @@ pub(crate) fn render_result(
             .border_r_1()
             .border_color(cx.theme().border);
 
-        if workspace_layout {
+        if props.workspace_layout {
             pinned_headers = pinned_headers.child(
                 h_flex()
                     .w(px(40.))
@@ -883,18 +425,18 @@ pub(crate) fn render_result(
 
         pinned_headers = pinned_headers.children(pinned_indices.iter().enumerate().filter_map(
             |(col_pos, &index)| {
-                render_header_cell(
+                header::render_header_cell(
                     index,
                     result,
-                    &column_widths,
+                    &props.column_widths,
                     &current_schema,
                     &current_table,
                     true,
                     col_pos,
                     total_columns,
-                    table_data_sort,
-                    table_column_filters,
-                    table_filter_editor.as_ref(),
+                    props.table_data_sort,
+                    props.table_column_filters,
+                    props.table_filter_editor.as_ref(),
                     &workspace,
                     cx,
                 )
@@ -912,12 +454,16 @@ pub(crate) fn render_result(
             .child(scrollable_headers),
     );
 
-    let max_visible_rows = if workspace_layout { usize::MAX } else { 100 };
-    let filters_active = table_data_filter.is_some() || empty_filter.is_some();
+    let max_visible_rows = if props.workspace_layout {
+        usize::MAX
+    } else {
+        100
+    };
+    let filters_active = props.table_data_filter.is_some() || props.empty_filter.is_some();
     let filter_pending =
-        filter_pending || (filters_active && cached_filtered_row_indices.is_none());
+        props.filter_pending || (filters_active && props.cached_filtered_row_indices.is_none());
     let filtered_row_indices = filters_active
-        .then_some(cached_filtered_row_indices)
+        .then_some(props.cached_filtered_row_indices)
         .flatten();
     let visible_row_count = if filter_pending {
         0
@@ -945,7 +491,7 @@ pub(crate) fn render_result(
             .py_8()
             .child(IconName::Search)
             .child(div().text_sm().child(
-                if table_data_filter.is_some() || empty_filter.is_some() {
+                if props.table_data_filter.is_some() || props.empty_filter.is_some() {
                     "No loaded rows match this filter."
                 } else {
                     "This table has no rows on the loaded page."
@@ -955,22 +501,26 @@ pub(crate) fn render_result(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if table_data_filter.is_some() || empty_filter.is_some() {
-                        "Clear the filter or load another page."
-                    } else {
-                        "Try another table or run a different query."
-                    }),
+                    .child(
+                        if props.table_data_filter.is_some() || props.empty_filter.is_some() {
+                            "Clear the filter or load another page."
+                        } else {
+                            "Try another table or run a different query."
+                        },
+                    ),
             )
             .into_any_element()
     } else {
-        if workspace_layout {
+        if props.workspace_layout {
             let row_indices = filtered_row_indices;
-            let column_widths = column_widths.clone();
+            let column_widths = props.column_widths.clone();
             let pinned_indices = Rc::new(pinned_indices);
             let visible_scrollable_indices = Rc::new(visible_scrollable_indices);
             let workspace = workspace.clone();
-            let active_cell_edit = active_cell_edit.clone();
-            let scroll = result_scroll.expect("workspace results require a uniform scroll handle");
+            let active_cell_edit = props.active_cell_edit.clone();
+            let scroll = props
+                .result_scroll
+                .expect("workspace results require a uniform scroll handle");
             uniform_list(
                 "query-result-rows",
                 visible_row_count,
@@ -986,13 +536,13 @@ pub(crate) fn render_result(
                                     indices.get(visible_index).copied()
                                 })?;
                             let row = result.rows.get(source_index)?;
-                            Some(render_result_row(
+                            Some(row::render_result_row(
                                 result,
                                 row,
                                 visible_index,
                                 source_index,
                                 eager_cell_tooltips,
-                                table_data_offset,
+                                props.table_data_offset,
                                 true,
                                 &column_widths,
                                 &pinned_indices,
@@ -1003,7 +553,7 @@ pub(crate) fn render_result(
                                 scroll_offset_x,
                                 &workspace,
                                 active_cell_edit.as_ref(),
-                                query_running,
+                                props.query_running,
                                 cx,
                             ))
                         })
@@ -1022,15 +572,15 @@ pub(crate) fn render_result(
                             indices.get(visible_index).copied()
                         })?;
                     let row = result.rows.get(source_index)?;
-                    Some(render_result_row(
+                    Some(row::render_result_row(
                         result,
                         row,
                         visible_index,
                         source_index,
                         eager_cell_tooltips,
-                        table_data_offset,
+                        props.table_data_offset,
                         false,
-                        &column_widths,
+                        &props.column_widths,
                         &pinned_indices,
                         &visible_scrollable_indices,
                         total_pinned_width,
@@ -1038,8 +588,8 @@ pub(crate) fn render_result(
                         trailing_column_width,
                         scroll_offset_x,
                         &workspace,
-                        active_cell_edit.as_ref(),
-                        query_running,
+                        props.active_cell_edit.as_ref(),
+                        props.query_running,
                         cx,
                     ))
                 })
@@ -1093,7 +643,7 @@ pub(crate) fn render_result(
                 .text_color(cx.theme().muted_foreground)
                 .child(if filter_pending {
                     "Filtering loaded rows…".to_owned()
-                } else if table_data_filter.is_some() {
+                } else if props.table_data_filter.is_some() {
                     format!("{visible_row_count} visible · {} loaded", result.rows.len())
                 } else {
                     format!("{} loaded", result.rows.len())
@@ -1120,7 +670,7 @@ pub(crate) fn render_result(
     }
 
     let filter_bar = if result.editable.is_some() {
-        if let Some(filter_input) = table_data_filter_input {
+        if let Some(filter_input) = props.table_data_filter_input {
             let apply_workspace = workspace.clone();
             h_flex()
                 .items_center()
@@ -1137,19 +687,19 @@ pub(crate) fn render_result(
                             apply_workspace.update(cx, |this, cx| this.apply_table_data_filter(cx))
                         }),
                 )
-                .child(if workspace_layout {
+                .child(if props.workspace_layout {
                     div().into_any_element()
                 } else {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(table_data_filter.map_or_else(
+                        .child(props.table_data_filter.map_or_else(
                             || "Searches loaded rows".to_owned(),
                             |filter| format!("Filter: {filter}"),
                         ))
                         .into_any_element()
                 })
-                .child(if table_data_filter.is_some() {
+                .child(if props.table_data_filter.is_some() {
                     let clear_workspace = workspace.clone();
                     Button::new("clear-row-filter")
                         .ghost()
@@ -1172,7 +722,7 @@ pub(crate) fn render_result(
         div().into_any_element()
     };
 
-    let workspace_toolbar = if workspace_layout {
+    let workspace_toolbar = if props.workspace_layout {
         let refresh_workspace = workspace.clone();
         let sort_workspace = workspace.clone();
         let size_workspace = workspace.clone();
@@ -1182,11 +732,11 @@ pub(crate) fn render_result(
         let filter_columns = result_columns.clone();
         let columns_workspace = workspace.clone();
         let columns_to_toggle = result_columns.clone();
-        let hidden_columns_for_menu = hidden_columns.clone();
+        let hidden_columns_for_menu = props.hidden_columns.clone();
         let visible_column_count = result
             .columns
             .iter()
-            .filter(|column| !hidden_columns.contains(*column))
+            .filter(|column| !props.hidden_columns.contains(*column))
             .count();
         let sort_columns = result_columns.clone();
         let filter_columns_for_menu = result_columns;
@@ -1199,12 +749,12 @@ pub(crate) fn render_result(
                     .outline()
                     .small()
                     .dropdown_caret(true)
-                    .label(filter_column.as_deref().unwrap_or("All columns"))
+                    .label(props.filter_column.as_deref().unwrap_or("All columns"))
                     .dropdown_menu(move |menu, _, _| {
                         let workspace = filter_scope_workspace.clone();
                         let menu = menu.item(
                             PopupMenuItem::new("All columns")
-                                .checked(filter_column.is_none())
+                                .checked(props.filter_column.is_none())
                                 .on_click(move |_, _, cx| {
                                     workspace.update(cx, |this, cx| {
                                         this.set_table_data_filter_column(None, cx)
@@ -1216,7 +766,7 @@ pub(crate) fn render_result(
                             let column_name = column.clone();
                             menu.item(
                                 PopupMenuItem::new(column.clone())
-                                    .checked(filter_column.as_ref() == Some(column))
+                                    .checked(props.filter_column.as_ref() == Some(column))
                                     .on_click(move |_, _, cx| {
                                         workspace.update(cx, |this, cx| {
                                             this.set_table_data_filter_column(
@@ -1234,7 +784,7 @@ pub(crate) fn render_result(
                     .outline()
                     .small()
                     .dropdown_caret(true)
-                    .label(empty_filter.as_ref().map_or_else(
+                    .label(props.empty_filter.as_ref().map_or_else(
                         || "Add filter".to_owned(),
                         |(column, is_empty)| {
                             format!(
@@ -1287,7 +837,7 @@ pub(crate) fn render_result(
                     .outline()
                     .small()
                     .dropdown_caret(true)
-                    .label(table_data_sort.map_or_else(
+                    .label(props.table_data_sort.map_or_else(
                         || "Sort".to_owned(),
                         |(column, descending)| {
                             format!("{column} {}", if *descending { "↓" } else { "↑" })
@@ -1313,7 +863,7 @@ pub(crate) fn render_result(
                     .outline()
                     .small()
                     .dropdown_caret(true)
-                    .label(format!("Rows {table_data_limit}"))
+                    .label(format!("Rows {}", props.table_data_limit))
                     .dropdown_menu(move |menu, _, _| {
                         [25_usize, 50, 100].into_iter().fold(menu, |menu, limit| {
                             let workspace = size_workspace.clone();
@@ -1381,7 +931,7 @@ pub(crate) fn render_result(
                     .small()
                     .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
                     .tooltip("Refresh loaded rows")
-                    .disabled(query_running)
+                    .disabled(props.query_running)
                     .on_click(move |_, window, cx| {
                         refresh_workspace
                             .update(cx, |this, cx| this.refresh_selected_table(window, cx));
@@ -1392,191 +942,38 @@ pub(crate) fn render_result(
         div().into_any_element()
     };
 
-    let page_footer = if result.editable.is_some() {
-        let workspace = workspace.clone();
-        let page_size_menu = {
-            let workspace = workspace.clone();
-            Button::new("table-page-size")
-                .outline()
-                .xsmall()
-                .label(format!("Page size: {table_data_limit}"))
-                .dropdown_menu(move |menu, _, _| {
-                    [25_usize, 50, 100].into_iter().fold(menu, |menu, limit| {
-                        let workspace = workspace.clone();
-                        menu.item(PopupMenuItem::new(format!("Rows {limit}")).on_click(
-                            move |_, window, cx| {
-                                workspace.update(cx, |this, cx| {
-                                    this.set_table_data_limit(limit, window, cx)
-                                })
-                            },
-                        ))
-                    })
-                })
-        };
-        let row_range = if result.rows.is_empty() {
-            "0 rows".to_owned()
-        } else {
-            format!(
-                "Rows {}–{}",
-                table_data_offset + 1,
-                table_data_offset + result.rows.len()
-            )
-        };
-        h_flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{row_range} · page size {table_data_limit}")),
-            )
-            .child(page_size_menu)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("previous-data-page")
-                            .ghost()
-                            .xsmall()
-                            .label("Prev")
-                            .disabled(query_running || table_data_offset == 0)
-                            .on_click({
-                                let workspace = workspace.clone();
-                                move |_, window, cx| {
-                                    workspace.update(cx, |this, cx| {
-                                        this.previous_table_data_page(window, cx)
-                                    })
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("next-data-page")
-                            .primary()
-                            .xsmall()
-                            .label("Next")
-                            .disabled(query_running || !table_data_has_next)
-                            .on_click(move |_, window, cx| {
-                                workspace
-                                    .update(cx, |this, cx| this.next_table_data_page(window, cx))
-                            }),
-                    ),
-            )
+    let column_filter_chips = if props.workspace_layout && result.editable.is_some() {
+        filter_dialog::render_column_filter_chips(&workspace, props.table_column_filters)
             .into_any_element()
     } else {
         div().into_any_element()
     };
 
-    let column_filter_chips = if workspace_layout && result.editable.is_some() {
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap_1()
-            .px_3()
-            .py_1()
-            .children(
-                table_column_filters
-                    .iter()
-                    .enumerate()
-                    .map(|(index, filter)| {
-                        let workspace = workspace.clone();
-                        let column = filter.column.clone();
-                        Button::new(format!("active-column-filter-{index}"))
-                            .outline()
-                            .xsmall()
-                            .label(table_filter_chip_label(filter))
-                            .on_click(move |_, window, cx| {
-                                workspace.update(cx, |this, cx| {
-                                    this.clear_table_column_filter(&column, window, cx)
-                                });
-                            })
-                            .into_any_element()
-                    }),
-            )
-            .into_any_element()
+    let cell_edit_bar = if props.workspace_layout && result.editable.is_some() {
+        cell_editor::render_cell_edit_bar(
+            cx,
+            &workspace,
+            result,
+            props.active_cell_edit.as_ref(),
+            props.table_data_offset,
+            props.query_running,
+        )
+        .into_any_element()
     } else {
         div().into_any_element()
     };
 
-    let cell_edit_bar = active_cell_edit
-        .as_ref()
-        .filter(|_| workspace_layout && result.editable.is_some())
-        .map(|edit| {
-            let editing_null = edit.set_null;
-            let column = result
-                .columns
-                .get(edit.column_index)
-                .map(String::as_str)
-                .unwrap_or("cell");
-            let row_label = table_data_offset + edit.row_index + 1;
-            let null_workspace = workspace.clone();
-            let save_workspace = workspace.clone();
-            let cancel_workspace = workspace.clone();
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .child(format!("Editing {column} · row {row_label}")),
-                )
-                .child(
-                    Button::new("cell-edit-null-toggle")
-                        .outline()
-                        .xsmall()
-                        .label(if editing_null {
-                            "Restore value"
-                        } else {
-                            "Set SQL NULL"
-                        })
-                        .disabled(query_running)
-                        .on_click(move |_, _, cx| {
-                            null_workspace
-                                .update(cx, |this, cx| this.set_cell_edit_null(!editing_null, cx));
-                        }),
-                )
-                .child(
-                    Button::new("cell-edit-save")
-                        .primary()
-                        .xsmall()
-                        .label("Save")
-                        .disabled(query_running)
-                        .on_click(move |_, _, cx| {
-                            save_workspace.update(cx, |this, cx| this.save_table_cell_edit(cx));
-                        }),
-                )
-                .child(
-                    Button::new("cell-edit-cancel")
-                        .ghost()
-                        .xsmall()
-                        .label("Cancel")
-                        .disabled(query_running)
-                        .on_click(move |_, _, cx| {
-                            cancel_workspace.update(cx, |this, cx| this.cancel_table_cell_edit(cx));
-                        }),
-                )
-                .into_any_element()
-        })
-        .unwrap_or_else(|| div().into_any_element());
-
-    if workspace_layout {
+    if props.workspace_layout {
         let workspace = workspace.clone();
         let row_range = if result.rows.is_empty() {
             "0 rows".to_owned()
         } else {
             let range = format!(
                 "Rows {}–{}",
-                table_data_offset + 1,
-                table_data_offset + result.rows.len()
+                props.table_data_offset + 1,
+                props.table_data_offset + result.rows.len()
             );
-            if table_data_has_next {
+            if props.table_data_has_next {
                 format!("{range} · more rows available")
             } else {
                 range
@@ -1604,7 +1001,7 @@ pub(crate) fn render_result(
             .child({
                 let total_scrollable_width: f32 = scrollable_indices
                     .iter()
-                    .map(|&idx| column_widths.get(idx).copied().unwrap_or(120.0))
+                    .map(|&idx| props.column_widths.get(idx).copied().unwrap_or(120.0))
                     .sum();
 
                 let shadow_overlay =
@@ -1618,8 +1015,9 @@ pub(crate) fn render_result(
                             .shadow_md()
                     });
 
-                let horizontal_bar = if workspace_layout && total_scrollable_width > 0. {
-                    let scroll = horizontal_scroll
+                let horizontal_bar = if props.workspace_layout && total_scrollable_width > 0. {
+                    let scroll = props
+                        .horizontal_scroll
                         .expect("workspace results require a horizontal scroll handle");
                     Some(
                         div()
@@ -1644,8 +1042,9 @@ pub(crate) fn render_result(
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(header)
-                    .child(if workspace_layout {
-                        let result_scroll_handle = result_scroll
+                    .child(if props.workspace_layout {
+                        let result_scroll_handle = props
+                            .result_scroll
                             .expect("workspace results require a uniform scroll handle");
                         div()
                             .flex_1()
@@ -1662,7 +1061,7 @@ pub(crate) fn render_result(
                             .into_any_element()
                     });
 
-                if workspace_layout {
+                if props.workspace_layout {
                     let ws = workspace.clone();
                     div()
                         .id("query-result-grid-container")
@@ -1760,7 +1159,9 @@ pub(crate) fn render_result(
                             .text_color(cx.theme().muted_foreground)
                             .child(if !footer.is_empty() {
                                 footer.to_owned()
-                            } else if table_data_filter.is_some() || empty_filter.is_some() {
+                            } else if props.table_data_filter.is_some()
+                                || props.empty_filter.is_some()
+                            {
                                 format!("{visible_row_count} visible · {row_range}")
                             } else {
                                 row_range
@@ -1774,7 +1175,7 @@ pub(crate) fn render_result(
                                     .ghost()
                                     .xsmall()
                                     .label("Previous")
-                                    .disabled(query_running || table_data_offset == 0)
+                                    .disabled(props.query_running || props.table_data_offset == 0)
                                     .on_click({
                                         let workspace = workspace.clone();
                                         move |_, window, cx| {
@@ -1786,10 +1187,10 @@ pub(crate) fn render_result(
                             )
                             .child(
                                 Button::new("next-data-page")
-                                    .primary()
+                                    .ghost()
                                     .xsmall()
                                     .label("Next")
-                                    .disabled(query_running || !table_data_has_next)
+                                    .disabled(props.query_running || !props.table_data_has_next)
                                     .on_click(move |_, window, cx| {
                                         workspace.update(cx, |this, cx| {
                                             this.next_table_data_page(window, cx)
@@ -1826,12 +1227,20 @@ pub(crate) fn render_result(
                     .text_color(cx.theme().muted_foreground)
                     .child(footer),
             )
-            .child(page_footer)
+            .child(pagination::render_page_footer(
+                cx,
+                &workspace,
+                result,
+                props.table_data_offset,
+                props.table_data_limit,
+                props.table_data_has_next,
+                props.query_running,
+            ))
             .into_any_element()
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn result_column_widths(result: &QueryResult) -> Rc<Vec<f32>> {
     Rc::new(
         result
@@ -1899,7 +1308,7 @@ pub(crate) fn visible_column_window_with_pinned(
     )
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn visible_column_window(
     columns: &[String],
     column_widths: &[f32],
@@ -1921,3 +1330,7 @@ pub(crate) fn visible_column_window(
         scroll,
     )
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/ui/components/data_grid.rs"]
+mod tests;

@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
 use super::*;
+use crate::infrastructure::postgres::sql::{build_delete_sql, build_update_sql};
+use crate::ui::database_workspace::MAX_ENUM_MENU_OPTIONS;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_result_row(
@@ -79,9 +81,7 @@ pub(super) fn render_result_row(
     if has_row_sql_actions {
         let action_workspace = workspace.clone();
         let action_row_index = source_row_index;
-        let mut row_action_button = Button::new(format!("row-sql-actions-{row_index}"))
-            .outline()
-            .xsmall();
+        let mut row_action_button = Button::new(format!("row-sql-actions-{row_index}")).xsmall();
         if workspace_layout {
             row_action_button = row_action_button
                 .ghost()
@@ -89,7 +89,7 @@ pub(super) fn render_result_row(
                 .icon(Icon::new(gpui_kit::assets::IconName::Ellipsis))
                 .tooltip("Row SQL actions");
         } else {
-            row_action_button = row_action_button.w(px(112.)).label("SQL actions");
+            row_action_button = row_action_button.outline().w(px(112.)).label("SQL actions");
         }
         let row_actions = row_action_button.dropdown_menu(move |menu, _, cx| {
             let (update_sql, delete_sql) = {

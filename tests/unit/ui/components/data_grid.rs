@@ -1,11 +1,13 @@
 use super::{
     AsciiCaseInsensitiveMatcher, TABLE_CELL_PREVIEW_CHARS, contains_ascii_case_insensitive,
-    flatten_cell_preview, is_inline_editable_cell, is_mono_column_type, matching_row_indices,
-    matching_row_indices_with_cancellation, result_cell_value, result_column_widths,
-    table_column_width, visible_cell_prefix, visible_column_window,
+    flatten_cell_preview, is_inline_editable_cell, is_mono_column_type, result_cell_value,
+    result_column_widths, table_column_width, visible_cell_prefix, visible_column_window,
     visible_column_window_with_pinned,
 };
 use crate::domain::query::{EditableTable, QueryResult};
+use crate::ui::database_workspace::filter::{
+    matching_row_indices, matching_row_indices_with_cancellation,
+};
 
 #[test]
 fn matches_ascii_without_allocating_a_lowercased_copy() {

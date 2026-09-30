@@ -1,5 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -9,9 +9,9 @@ use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Styled as _, Window, div, px,
 };
 
-use super::{DatabaseWorkspace, ssl_description, ssl_label, ssl_menu_item};
 use crate::domain::connection::ConnectionId;
 use crate::infrastructure::postgres::model::{PostgresConnectionProfile, PostgresSslMode};
+use crate::ui::DatabaseWorkspace;
 
 pub(crate) fn missing_required_fields_message(
     name: &str,
@@ -47,7 +47,42 @@ pub(crate) fn missing_required_fields_message(
     ))
 }
 
-pub(crate) struct ConnectionEditor {
+pub(crate) fn ssl_menu_item(
+    label: &'static str,
+    description: &'static str,
+    mode: PostgresSslMode,
+    selected: PostgresSslMode,
+    workspace: gpui_kit::Entity<DatabaseWorkspace>,
+) -> PopupMenuItem {
+    PopupMenuItem::new(format!("{label}  ·  {description}"))
+        .checked(mode == selected)
+        .on_click(move |_, _, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_ssl_mode(mode, cx);
+            });
+        })
+}
+
+pub(crate) fn ssl_label(mode: PostgresSslMode) -> String {
+    match mode {
+        PostgresSslMode::Disable => "disable",
+        PostgresSslMode::Prefer => "prefer",
+        PostgresSslMode::Require => "require",
+    }
+    .into()
+}
+
+pub(crate) fn ssl_description(mode: PostgresSslMode) -> &'static str {
+    match mode {
+        PostgresSslMode::Disable => "Plaintext connection; use only on a trusted network",
+        PostgresSslMode::Prefer => {
+            "TLS when available; plaintext fallback only when the server declines TLS"
+        }
+        PostgresSslMode::Require => "Trusted TLS connection required",
+    }
+}
+
+pub struct ConnectionEditor {
     pub(crate) editing_id: Option<ConnectionId>,
     pub(crate) name: gpui_kit::Entity<InputState>,
     pub(crate) host: gpui_kit::Entity<InputState>,
@@ -61,7 +96,7 @@ pub(crate) struct ConnectionEditor {
 }
 
 impl ConnectionEditor {
-    pub(crate) fn new(
+    pub fn new(
         window: &mut Window,
         cx: &mut Context<DatabaseWorkspace>,
         profile: Option<&PostgresConnectionProfile>,
@@ -158,7 +193,7 @@ impl ConnectionEditor {
         })
     }
 
-    pub(crate) fn render(
+    pub fn render(
         &self,
         test_running: bool,
         cx: &mut Context<DatabaseWorkspace>,
@@ -276,7 +311,7 @@ impl ConnectionEditor {
                     .pt_2()
                     .child(
                         Button::new("cancel-connection")
-                            .outline()
+                            .ghost()
                             .small()
                             .label("Cancel")
                             .on_click(

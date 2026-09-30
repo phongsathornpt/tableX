@@ -3,7 +3,60 @@ use gpui_kit::component::{ActiveTheme as _, alert::Alert};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
-use crate::ui::{DatabaseWorkspace, Notice, NoticeLevel};
+use crate::ui::DatabaseWorkspace;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) level: NoticeLevel,
+    pub(crate) title: String,
+    pub(crate) message: String,
+    pub(crate) detail: Option<String>,
+}
+
+impl Notice {
+    pub(crate) fn info(message: impl Into<String>) -> Self {
+        Self::new(NoticeLevel::Info, "Working", message, None)
+    }
+
+    pub(crate) fn success(message: impl Into<String>) -> Self {
+        Self::new(NoticeLevel::Success, "Done", message, None)
+    }
+
+    pub(crate) fn warning(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(NoticeLevel::Warning, title, message, None)
+    }
+
+    pub(crate) fn error(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(NoticeLevel::Error, title, message, None)
+    }
+
+    pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    fn new(
+        level: NoticeLevel,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            level,
+            title: title.into(),
+            message: message.into(),
+            detail,
+        }
+    }
+}
 
 pub(crate) fn render(cx: &mut Context<DatabaseWorkspace>, notice: &Notice) -> impl IntoElement {
     let alert = match notice.level {
@@ -41,3 +94,7 @@ pub(crate) fn render(cx: &mut Context<DatabaseWorkspace>, notice: &Notice) -> im
             )
         })
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui/components/notice.rs"]
+mod tests;

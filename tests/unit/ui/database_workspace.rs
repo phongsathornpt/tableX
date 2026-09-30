@@ -6,11 +6,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{AppContext as _, TestAppContext, point, px, test::TestWindowExt};
 
-use super::connection_editor::missing_required_fields_message;
 use super::{DatabaseWorkspace, MoveDirection, ObjectExplorer};
 use crate::domain::database_object::{TableRelationType, TableSummary};
 use crate::domain::query::{EditableTable, QueryResult, TableFilterOperator};
 use crate::infrastructure::{ConnectionStore, CredentialStore};
+use crate::ui::components::connection_editor::missing_required_fields_message;
 
 #[test]
 fn missing_required_fields_message_only_lists_empty_fields() {
@@ -131,7 +131,7 @@ fn table_grid_supports_inline_edit_and_column_filter_controls(cx: &mut TestAppCo
                 }),
             };
             workspace.result_column_widths =
-                super::super::homepage::query::result_column_widths(&result);
+                crate::ui::components::data_grid::result_column_widths(&result);
             workspace.query_result = Some(Arc::new(result));
             cx.notify();
         });
@@ -676,14 +676,15 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
                 }),
             }));
             workspace.table_data_filter = Some("_column_39".into());
-            workspace.filtered_table_data_rows = crate::ui::home::query::matching_row_indices(
-                workspace.query_result().unwrap(),
-                workspace.table_data_filter.as_deref(),
-                workspace.table_data_filter_column.as_deref(),
-                workspace.table_data_empty_filter.as_ref(),
-                usize::MAX,
-            )
-            .map(Rc::new);
+            workspace.filtered_table_data_rows =
+                crate::ui::database_workspace::filter::matching_row_indices(
+                    workspace.query_result().unwrap(),
+                    workspace.table_data_filter.as_deref(),
+                    workspace.table_data_filter_column.as_deref(),
+                    workspace.table_data_empty_filter.as_ref(),
+                    usize::MAX,
+                )
+                .map(Rc::new);
             workspace.table_data_limit = RESULT_ROWS;
         });
     });
@@ -697,7 +698,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
     let mut schema_filter_menu_frame_times = Vec::with_capacity(MEASURED_FRAMES);
     let mut schema_filter_menu_open_time = std::time::Duration::ZERO;
     let mut render_counts = (0, 0);
-    crate::ui::home::query::set_eager_cell_tooltips_for_benchmark(false);
+    crate::ui::components::data_grid::set_eager_cell_tooltips_for_benchmark(false);
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let workspace_state = workspace.read(cx);
@@ -752,7 +753,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>();
             let benchmark_widths = vec![120.; RESULT_COLUMNS];
             let hidden_columns = HashSet::new();
-            let (initial_columns, _, _) = crate::ui::home::query::visible_column_window(
+            let (initial_columns, _, _) = crate::ui::components::data_grid::visible_column_window(
                 &benchmark_columns,
                 &benchmark_widths,
                 &hidden_columns,
@@ -765,7 +766,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
                 .set_offset(point(px(-1200.), px(0.)));
             window.render_frame(cx);
             let workspace_state = workspace.read(cx);
-            let (scrolled_columns, _, _) = crate::ui::home::query::visible_column_window(
+            let (scrolled_columns, _, _) = crate::ui::components::data_grid::visible_column_window(
                 &benchmark_columns,
                 &benchmark_widths,
                 &hidden_columns,
@@ -777,14 +778,14 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
         for _ in 0..WARMUP_FRAMES {
             window.render_frame(cx);
         }
-        crate::ui::home::query::reset_render_counts_for_benchmark();
+        crate::ui::components::data_grid::reset_render_counts_for_benchmark();
         for _ in 0..MEASURED_FRAMES {
             let start = Instant::now();
             window.render_frame(cx);
             cached_frame_times.push(start.elapsed());
         }
-        render_counts = crate::ui::home::query::render_counts_for_benchmark();
-        crate::ui::home::query::set_eager_cell_tooltips_for_benchmark(true);
+        render_counts = crate::ui::components::data_grid::render_counts_for_benchmark();
+        crate::ui::components::data_grid::set_eager_cell_tooltips_for_benchmark(true);
         for _ in 0..WARMUP_FRAMES {
             window.render_frame(cx);
         }
@@ -793,7 +794,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
             window.render_frame(cx);
             eager_tooltip_frame_times.push(start.elapsed());
         }
-        crate::ui::home::query::set_eager_cell_tooltips_for_benchmark(false);
+        crate::ui::components::data_grid::set_eager_cell_tooltips_for_benchmark(false);
         workspace.update(cx, |workspace, cx| {
             workspace.filtered_table_data_rows = None;
             cx.notify();
@@ -825,7 +826,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
             results_only_frame_times.push(start.elapsed());
         }
 
-        crate::ui::home::query::set_row_sql_actions_for_benchmark(false);
+        crate::ui::components::data_grid::set_row_sql_actions_for_benchmark(false);
         for _ in 0..WARMUP_FRAMES {
             window.render_frame(cx);
         }
@@ -834,7 +835,7 @@ fn renders_large_database_workspace_headlessly(cx: &mut TestAppContext) {
             window.render_frame(cx);
             results_without_row_actions_frame_times.push(start.elapsed());
         }
-        crate::ui::home::query::set_row_sql_actions_for_benchmark(true);
+        crate::ui::components::data_grid::set_row_sql_actions_for_benchmark(true);
 
         workspace.update(cx, |workspace, cx| {
             workspace.table_sidebar_visible = true;
