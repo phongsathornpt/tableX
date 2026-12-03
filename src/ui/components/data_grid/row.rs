@@ -336,17 +336,26 @@ fn render_cell_item(
                     .items_center()
                     .font_family(cx.theme().mono_font_family.clone())
                     .px_2()
+                    .py_0p5()
                     .rounded_full()
+                    .border_1()
                     .text_xs()
                     .bg(if is_true {
-                        cx.theme().sidebar_accent
+                        cx.theme().success.opacity(0.16)
                     } else {
-                        cx.theme().secondary
+                        cx.theme().muted
                     })
-                    .text_color(if is_true || is_null {
-                        cx.theme().sidebar_accent_foreground
+                    .border_color(if is_true {
+                        cx.theme().success.opacity(0.35)
                     } else {
+                        cx.theme().border
+                    })
+                    .text_color(if is_true {
+                        cx.theme().success
+                    } else if is_null {
                         cx.theme().muted_foreground
+                    } else {
+                        cx.theme().secondary_foreground
                     })
                     .child(visible_cell_value.clone()),
             );

@@ -7,6 +7,7 @@ mod runtime;
 pub(crate) mod sql;
 mod value;
 
+pub(crate) use error::classify_connection_error;
 pub(crate) use metadata::TableListRequest;
 
 pub use crate::domain::query::QueryResult;

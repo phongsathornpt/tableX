@@ -96,13 +96,9 @@ pub(crate) fn render_workspace_dock(
                                 .py_1()
                                 .rounded_sm()
                                 .bg(cx.theme().accent)
+                                .text_color(cx.theme().accent_foreground)
                                 .child(Icon::new(gpui_kit::assets::IconName::LockKeyhole))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().accent_foreground)
-                                        .child("Read only"),
-                                ),
+                                .child(div().text_xs().child("Read only")),
                         )
                         .child(
                             Button::new("format-query-dock")

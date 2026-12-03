@@ -145,6 +145,7 @@ pub(super) fn connection_config(profile: &PostgresConnectionProfile) -> Config {
         .port(profile.port)
         .user(&profile.user)
         .dbname(&profile.database)
+        .application_name("tableX")
         .connect_timeout(CONNECTION_TIMEOUT)
         .ssl_mode(match profile.ssl {
             PostgresSslMode::Disable => SslMode::Disable,

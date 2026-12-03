@@ -69,6 +69,65 @@ fn postgres_error_detail(error: &tokio_postgres::Error) -> String {
     normalize_error_terms(detail)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConnectionErrorSummary {
+    pub(crate) title: &'static str,
+    pub(crate) message: &'static str,
+}
+
+pub(crate) fn classify_connection_error(detail: &str) -> ConnectionErrorSummary {
+    let lower = detail.to_ascii_lowercase();
+
+    if lower.contains("tls connection")
+        || lower.contains("certificate")
+        || lower.contains("unknown issuer")
+        || lower.contains("handshake")
+        || lower.contains("ssl")
+    {
+        return ConnectionErrorSummary {
+            title: "TLS certificate or handshake failed",
+            message: "Verify the SSL mode, server hostname, or CA certificate path before reconnecting.",
+        };
+    }
+
+    if lower.contains("password authentication failed")
+        || lower.contains("no password supplied")
+        || lower.contains("28p01")
+        || lower.contains("28000")
+    {
+        return ConnectionErrorSummary {
+            title: "Authentication failed",
+            message: "Check the PostgreSQL username and password, then test the connection again.",
+        };
+    }
+
+    if lower.contains("database") && lower.contains("does not exist") || lower.contains("3d000") {
+        return ConnectionErrorSummary {
+            title: "Database not found",
+            message: "Check the database name in the connection settings.",
+        };
+    }
+
+    if lower.contains("timed out")
+        || lower.contains("connection refused")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("no route to host")
+        || lower.contains("network is unreachable")
+        || lower.contains("could not translate host name")
+    {
+        return ConnectionErrorSummary {
+            title: "PostgreSQL server unreachable",
+            message: "Check the host, port, and network/firewall access to the server.",
+        };
+    }
+
+    ConnectionErrorSummary {
+        title: "Connection failed",
+        message: "Could not connect to this PostgreSQL server. Review the details below.",
+    }
+}
+
 pub(crate) fn normalize_error_terms(detail: String) -> String {
     detail.replace("UnknownIssuer", "unknown issuer")
 }

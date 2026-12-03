@@ -245,19 +245,12 @@ fn macos_source_list_and_toolbar_toggles_and_navigation(cx: &mut TestAppContext)
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // Verify toolbar controls
-        assert!(window.try_find("toggle-sidebar-button").is_some());
-        assert!(window.try_find("toolbar-toggle-sql").is_some());
-        assert!(window.try_find("toolbar-refresh-objects").is_some());
+        // Verify Landing titlebar omits workspace-only controls
+        assert!(window.try_find("toggle-sidebar-button").is_none());
+        assert!(window.try_find("toolbar-toggle-sql").is_none());
+        assert!(window.try_find("toolbar-refresh-objects").is_none());
         assert!(window.try_find("connection-selector").is_some());
         assert!(window.try_find("database-selector").is_some());
-
-        // Test sidebar toggle
-        assert!(workspace.read(cx).table_sidebar_visible);
-        window.click("toggle-sidebar-button", cx);
-        assert!(!workspace.read(cx).table_sidebar_visible);
-        window.click("toggle-sidebar-button", cx);
-        assert!(workspace.read(cx).table_sidebar_visible);
 
         // Set up explorer to test Source List workspace navigation
         workspace.update(cx, |workspace, cx| {
@@ -266,6 +259,16 @@ fn macos_source_list_and_toolbar_toggles_and_navigation(cx: &mut TestAppContext)
             cx.notify();
         });
         window.render_frame(cx);
+
+        // Verify workspace toolbar controls and sidebar toggle
+        assert!(window.try_find("toggle-sidebar-button").is_some());
+        assert!(window.try_find("toolbar-toggle-sql").is_some());
+        assert!(window.try_find("toolbar-refresh-objects").is_some());
+        assert!(workspace.read(cx).table_sidebar_visible);
+        window.click("toggle-sidebar-button", cx);
+        assert!(!workspace.read(cx).table_sidebar_visible);
+        window.click("toggle-sidebar-button", cx);
+        assert!(workspace.read(cx).table_sidebar_visible);
 
         // Verify Source List navigation items
         assert!(window.try_find("workspace-nav-tables").is_some());

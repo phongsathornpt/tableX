@@ -179,6 +179,39 @@ impl DatabaseWorkspace {
             })
             .collect();
 
+        let table_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search objects..."));
+        let global_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search tables by name"));
+        cx.subscribe_in(
+            &table_search,
+            window,
+            |this: &mut Self, _, event: &gpui_kit::component::input::InputEvent, _window, cx| {
+                if matches!(
+                    event,
+                    gpui_kit::component::input::InputEvent::Change
+                        | gpui_kit::component::input::InputEvent::PressEnter { .. }
+                ) {
+                    this.apply_table_filter(cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &global_search,
+            window,
+            |this: &mut Self, _, event: &gpui_kit::component::input::InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    gpui_kit::component::input::InputEvent::Change
+                        | gpui_kit::component::input::InputEvent::PressEnter { .. }
+                ) {
+                    this.apply_global_table_search(window, cx);
+                }
+            },
+        )
+        .detach();
+
         Self {
             workspace: WorkspaceState::new(selected_connection),
             connections,
@@ -205,9 +238,8 @@ impl DatabaseWorkspace {
             connection_test_running: false,
             connection_test_generation: 0,
             write_confirmation_sql: None,
-            table_search: cx.new(|cx| InputState::new(window, cx).placeholder("Search objects...")),
-            global_search: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Search tables by name")),
+            table_search,
+            global_search,
             table_schema_filter: None,
             table_type_filter: None,
             table_page_loading: false,
@@ -283,7 +315,35 @@ impl DatabaseWorkspace {
         connection_id: &ConnectionId,
         cx: &mut Context<Self>,
     ) {
+        self.connection_editor = None;
         metadata::connect(self, connection_id, cx);
+    }
+
+    pub(crate) fn manage_connections(&mut self, cx: &mut Context<Self>) {
+        self.connection_editor = None;
+        self.object_explorer = None;
+        self.pending_delete = None;
+        cx.notify();
+    }
+
+    pub(crate) fn disconnect_connection(&mut self, cx: &mut Context<Self>) {
+        self.connection_generation = self.connection_generation.wrapping_add(1);
+        self.table_page_generation = self.table_page_generation.wrapping_add(1);
+        self.query_generation = self.query_generation.wrapping_add(1);
+        self.postgres_provider.invalidate_metadata_session();
+        self.connection_status = ConnectionStatus::Disconnected;
+        self.server_version = None;
+        self.active_database = None;
+        self.available_databases.clear();
+        self.database_switch_loading = false;
+        self.object_explorer = None;
+        self.connection_editor = None;
+        self.selected_table = None;
+        self.query_result = None;
+        self.table_preview_loading = false;
+        self.table_preview_error = None;
+        self.notice = Some(Notice::info("Disconnected from PostgreSQL."));
+        cx.notify();
     }
 
     pub(crate) fn active_profile(
@@ -777,6 +837,30 @@ impl DatabaseWorkspace {
         self.apply_table_filter(cx);
     }
 
+    pub(crate) fn clear_table_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<DatabaseWorkspace>,
+    ) {
+        self.table_search.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.global_search.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.apply_table_filter(cx);
+    }
+
+    pub(crate) fn clear_all_object_filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<DatabaseWorkspace>,
+    ) {
+        self.table_schema_filter = None;
+        self.table_type_filter = None;
+        self.clear_table_search(window, cx);
+    }
+
     pub(crate) fn toggle_table_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
         if let Some(explorer) = &mut self.object_explorer {
             explorer.toggle_schema(schema, cx);
@@ -865,6 +949,7 @@ impl Render for DatabaseWorkspace {
         let render_started = std::time::Instant::now();
         let connected = self.workspace.selected_connection.is_some()
             && matches!(self.connection_status, ConnectionStatus::Connected);
+        let in_workspace = self.object_explorer.is_some() && self.connection_editor.is_none();
         let compact_layout = window.inner_window_bounds().get_bounds().size.width < px(980.);
         let selected_connection = self.workspace.selected_connection.as_ref().and_then(|id| {
             self.connections
@@ -889,6 +974,7 @@ impl Render for DatabaseWorkspace {
                     global_search: &self.global_search,
                     sidebar_visible: self.table_sidebar_visible,
                     sql_console_expanded: self.sql_console_expanded,
+                    in_workspace,
                 },
             )))
             .child({
@@ -897,7 +983,9 @@ impl Render for DatabaseWorkspace {
                 let custom_order = self
                     .custom_column_order_for(&key_schema, &key_table)
                     .map(|s| s.to_vec());
-                if let Some(explorer) = &self.object_explorer {
+                if self.connection_editor.is_none()
+                    && let Some(explorer) = &self.object_explorer
+                {
                     let sidebar = explorer
                         .render(
                             cx,

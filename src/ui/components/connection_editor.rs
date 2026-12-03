@@ -12,6 +12,7 @@ use gpui_kit::{
 use crate::domain::connection::ConnectionId;
 use crate::infrastructure::postgres::model::{PostgresConnectionProfile, PostgresSslMode};
 use crate::ui::DatabaseWorkspace;
+use crate::ui::components::notice::{self, Notice};
 
 pub(crate) fn missing_required_fields_message(
     name: &str,
@@ -196,9 +197,10 @@ impl ConnectionEditor {
     pub fn render(
         &self,
         test_running: bool,
+        notice: Option<&Notice>,
         cx: &mut Context<DatabaseWorkspace>,
     ) -> impl IntoElement {
-        v_flex()
+        let mut card = v_flex()
             .w_full()
             .max_w(px(580.))
             .gap_4()
@@ -230,120 +232,130 @@ impl ConnectionEditor {
                                 "Passwords are saved securely in your operating system keychain."
                             }),
                     ),
-            )
+            );
+
+        if let Some(notice) = notice {
+            card = card.child(notice::render(cx, notice));
+        }
+
+        let mut tls_section = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("GENERAL"),
-                    )
-                    .child(self.field("Name", &self.name, "e.g. Production"))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(self.field("Host", &self.host, "localhost or db.example.com"))
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .child(self.field("Port", &self.port, "5432")),
-                            ),
-                    ),
+                div()
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("SECURITY & TLS"),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("AUTHENTICATION"),
-                    )
-                    .child(self.field("Database", &self.database, "postgres"))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(self.field("User", &self.user, "postgres"))
-                            .child(self.field_with_type(
-                                "Password",
-                                &self.password,
-                                "Optional for local auth",
-                                Some(InputContentType::Password),
-                            )),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("SECURITY & TLS"),
-                    )
-                    .child(self.ssl_field(cx))
-                    .child(self.certificate_field(cx)),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .child(
-                        Button::new("cancel-connection")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.close_connection_editor(cx)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("test-connection")
-                                    .outline()
-                                    .small()
-                                    .label(if test_running { "Testing..." } else { "Test connection" })
-                                    .disabled(test_running)
-                                    .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
-                            )
-                            .child(
-                                Button::new("save-connection")
-                                    .primary()
-                                    .small()
-                                    .label(if self.editing_id.is_some() {
-                                        "Save changes"
-                                    } else {
-                                        "Save connection"
-                                    })
-                                    .disabled(test_running)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_connection(cx))),
-                            ),
-                    ),
-            )
+            .child(self.ssl_field(cx));
+
+        if self.ssl != PostgresSslMode::Disable {
+            tls_section = tls_section.child(self.certificate_field(cx));
+        }
+
+        card.child(
+            v_flex()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("GENERAL"),
+                )
+                .child(self.field("Name", &self.name, "e.g. Production"))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(self.field("Host", &self.host, "localhost or db.example.com"))
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .child(self.field("Port", &self.port, "5432")),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("AUTHENTICATION"),
+                )
+                .child(self.field("Database", &self.database, "postgres"))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(self.field("User", &self.user, "postgres"))
+                        .child(self.field_with_type(
+                            "Password",
+                            &self.password,
+                            "Optional for local auth",
+                            Some(InputContentType::Password),
+                        )),
+                ),
+        )
+        .child(tls_section)
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .pt_2()
+                .child(
+                    Button::new("cancel-connection")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_connection_editor(cx))),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("test-connection")
+                                .outline()
+                                .small()
+                                .label(if test_running {
+                                    "Testing..."
+                                } else {
+                                    "Test connection"
+                                })
+                                .disabled(test_running)
+                                .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                        )
+                        .child(
+                            Button::new("save-connection")
+                                .primary()
+                                .small()
+                                .label(if self.editing_id.is_some() {
+                                    "Save changes"
+                                } else {
+                                    "Save connection"
+                                })
+                                .disabled(test_running)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_connection(cx))),
+                        ),
+                ),
+        )
     }
 
     fn field(
@@ -444,7 +456,7 @@ impl ConnectionEditor {
                     .text_color(if reject_unauthorized {
                         cx.theme().muted_foreground
                     } else {
-                        cx.theme().foreground
+                        cx.theme().warning
                     })
                     .child(if reject_unauthorized {
                         "Reject unknown, expired, and hostname-mismatched certificates."

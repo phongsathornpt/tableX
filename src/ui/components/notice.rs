@@ -66,7 +66,9 @@ pub(crate) fn render(cx: &mut Context<DatabaseWorkspace>, notice: &Notice) -> im
         NoticeLevel::Error => Alert::error("workspace-toast", notice.message.clone()),
     }
     .title(notice.title.clone())
-    .on_close(cx.listener(|this, _, _, cx| this.dismiss_notice(cx)));
+    .on_close(cx.listener(|this, _, _, cx| this.dismiss_notice(cx)))
+    .border_0()
+    .rounded_none();
 
     v_flex()
         .absolute()

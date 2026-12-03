@@ -22,6 +22,7 @@ pub(crate) struct TitlebarProps<'a> {
     pub(crate) global_search: &'a gpui_kit::Entity<InputState>,
     pub(crate) sidebar_visible: bool,
     pub(crate) sql_console_expanded: bool,
+    pub(crate) in_workspace: bool,
 }
 
 pub(crate) fn render(
@@ -30,7 +31,21 @@ pub(crate) fn render(
 ) -> impl IntoElement {
     let workspace = cx.entity();
     let conn_workspace = workspace.clone();
-    let left_zone = if props.sidebar_visible {
+    let left_zone = if !props.in_workspace {
+        h_flex()
+            .h_full()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .child(div().w(px(72.)))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
+                    .child("tableX"),
+            )
+    } else if props.sidebar_visible {
         h_flex()
             .w(px(260.))
             .h_full()
@@ -88,7 +103,7 @@ pub(crate) fn render(
         .w_full()
         .h(px(38.))
         .items_center()
-        .bg(cx.theme().background)
+        .bg(cx.theme().title_bar)
         .border_b_1()
         .border_color(cx.theme().title_bar_border)
         .child(left_zone)
@@ -124,8 +139,11 @@ pub(crate) fn render(
                                 .dropdown_caret(true)
                                 .dropdown_menu({
                                     let connections = props.connections.to_owned();
+                                    let has_selected = props.selected_connection.is_some();
+                                    let in_workspace = props.in_workspace;
+                                    let connected = props.connected;
                                     move |menu, _, _| {
-                                        connections.clone().into_iter().fold(
+                                        let mut menu = connections.clone().into_iter().fold(
                                             menu,
                                             |menu, connection| {
                                                 let workspace = conn_workspace.clone();
@@ -143,7 +161,59 @@ pub(crate) fn render(
                                                     ),
                                                 )
                                             },
-                                        )
+                                        );
+                                        if !connections.is_empty() {
+                                            menu = menu.separator();
+                                        }
+                                        let new_ws = conn_workspace.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("New connection...").on_click(
+                                                move |_, window, cx| {
+                                                    new_ws.update(cx, |workspace, cx| {
+                                                        workspace
+                                                            .open_connection_editor(window, cx);
+                                                    });
+                                                },
+                                            ),
+                                        );
+                                        if has_selected {
+                                            let edit_ws = conn_workspace.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Edit current connection...")
+                                                    .on_click(move |_, window, cx| {
+                                                        edit_ws.update(cx, |workspace, cx| {
+                                                            workspace.edit_selected_connection(
+                                                                window, cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        if in_workspace {
+                                            let manage_ws = conn_workspace.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Manage connections").on_click(
+                                                    move |_, _, cx| {
+                                                        manage_ws.update(cx, |workspace, cx| {
+                                                            workspace.manage_connections(cx);
+                                                        });
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        if connected {
+                                            let disc_ws = conn_workspace.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Disconnect").on_click(
+                                                    move |_, _, cx| {
+                                                        disc_ws.update(cx, |workspace, cx| {
+                                                            workspace.disconnect_connection(cx);
+                                                        });
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        menu
                                     }
                                 }),
                         )
@@ -163,11 +233,10 @@ pub(crate) fn render(
                 )
                 .child(div().flex_1())
                 // Right zone: Search pill, Status badge, Quick Actions
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
+                .child({
+                    let mut right = h_flex().items_center().gap_2();
+                    if props.in_workspace {
+                        right = right.child(
                             h_flex()
                                 .w(px(220.))
                                 .items_center()
@@ -183,64 +252,69 @@ pub(crate) fn render(
                                             this.apply_global_table_search(window, cx);
                                         })),
                                 ),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_full()
-                                .bg(cx.theme().accent)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(
-                                    if props.connected {
-                                        cx.theme().success
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(if props.connected {
-                                            props
-                                                .server_version
-                                                .map(|v| format!("Connected · PG {v}"))
-                                                .unwrap_or_else(|| "Connected".to_owned())
-                                        } else {
-                                            "Disconnected".to_owned()
-                                        }),
-                                ),
-                        )
-                        .child(
-                            Button::new("toolbar-toggle-sql")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(gpui_kit::assets::IconName::Terminal))
-                                .selected(props.sql_console_expanded)
-                                .tooltip(if props.sql_console_expanded {
-                                    "Hide SQL Console"
+                        );
+                    }
+                    right = right.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().accent)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(
+                                if props.connected {
+                                    cx.theme().success
                                 } else {
-                                    "Show SQL Console"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_sql_console(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("toolbar-refresh-objects")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
-                                .tooltip("Refresh database objects")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_database_objects(cx);
-                                })),
-                        ),
-                ),
+                                    cx.theme().muted_foreground
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().accent_foreground)
+                                    .child(if props.connected {
+                                        props
+                                            .server_version
+                                            .map(|v| format!("Connected · PG {v}"))
+                                            .unwrap_or_else(|| "Connected".to_owned())
+                                    } else {
+                                        "Disconnected".to_owned()
+                                    }),
+                            ),
+                    );
+                    if props.in_workspace {
+                        right = right
+                            .child(
+                                Button::new("toolbar-toggle-sql")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(gpui_kit::assets::IconName::Terminal))
+                                    .selected(props.sql_console_expanded)
+                                    .tooltip(if props.sql_console_expanded {
+                                        "Hide SQL Console"
+                                    } else {
+                                        "Show SQL Console"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_sql_console(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("toolbar-refresh-objects")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
+                                    .tooltip("Refresh database objects")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_database_objects(cx);
+                                    })),
+                            );
+                    }
+                    right
+                }),
         )
 }
 

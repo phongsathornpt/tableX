@@ -2,6 +2,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
     status_bar::StatusBar,
 };
 use gpui_kit::{Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px};
@@ -36,7 +37,7 @@ pub(crate) fn render_landing(
 
     let connection_content = if let Some(editor) = view.connection_editor {
         editor
-            .render(view.connection_test_running, cx)
+            .render(view.connection_test_running, view.notice, cx)
             .into_any_element()
     } else {
         render_connections(
@@ -49,9 +50,12 @@ pub(crate) fn render_landing(
         .into_any_element()
     };
 
-    let mut workspace = v_flex()
+    let workspace = v_flex()
         .w(px(860.))
+        .max_w_full()
         .gap_6()
+        .py_6()
+        .px_4()
         .child(
             v_flex()
                 .gap_1()
@@ -59,8 +63,12 @@ pub(crate) fn render_landing(
                     div()
                         .text_2xl()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(cx.theme().primary)
-                        .child("Database connections"),
+                        .text_color(cx.theme().foreground)
+                        .child(if view.connection_editor.is_some() {
+                            "PostgreSQL connection"
+                        } else {
+                            "Database connections"
+                        }),
                 )
                 .child(
                     div()
@@ -71,25 +79,33 @@ pub(crate) fn render_landing(
         )
         .child(connection_content);
 
-    if view.connection_editor.is_none() {
-        workspace = workspace.child(recent(cx));
-    }
-
     v_flex()
         .size_full()
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
-        .child(if let Some(notice) = view.notice {
-            notice::render(cx, notice).into_any_element()
-        } else {
-            div().into_any_element()
-        })
         .child(
-            v_flex()
+            if view.connection_editor.is_none()
+                && let Some(notice) = view.notice
+            {
+                notice::render(cx, notice).into_any_element()
+            } else {
+                div().into_any_element()
+            },
+        )
+        .child(
+            div()
                 .flex_1()
-                .items_center()
-                .justify_center()
-                .child(workspace),
+                .min_h(px(0.))
+                .w_full()
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_h_full()
+                        .items_center()
+                        .justify_center()
+                        .child(workspace),
+                ),
         )
         .child(
             StatusBar::new().left(status).right(
@@ -268,28 +284,5 @@ fn render_card(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.connect_connection(&connection_id, cx);
                 })),
-        )
-}
-
-pub(crate) fn recent(cx: &mut Context<DatabaseWorkspace>) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-
-    v_flex()
-        .w_full()
-        .gap_3()
-        .pt_4()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child("Recent activity"),
-        )
-        .child(
-            v_flex().w_full().items_center().gap_2().py_6().child(
-                div().text_sm().text_color(muted).child(
-                    "Recent queries and tables will appear after you connect and open data.",
-                ),
-            ),
         )
 }

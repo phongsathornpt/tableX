@@ -75,11 +75,11 @@ pub(crate) fn finish_connection_test(
             "PostgreSQL {} is ready for {}",
             server.version, server.user
         )),
-        Err(error) => Notice::error(
-            "Connection test failed",
-            "Could not connect to this PostgreSQL server.",
-        )
-        .with_detail(error.message),
+        Err(error) => {
+            let summary =
+                crate::infrastructure::postgres::classify_connection_error(&error.message);
+            Notice::error(summary.title, summary.message).with_detail(error.message)
+        }
     });
     cx.notify();
 }

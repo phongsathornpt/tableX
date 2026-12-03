@@ -178,14 +178,20 @@ impl ObjectExplorer {
         let workspace = cx.entity();
         let filter_count =
             usize::from(schema_filter.is_some()) + usize::from(type_filter.is_some());
+        let has_search = !table_search.read(cx).value().is_empty();
+        let has_active_filters = has_search || filter_count > 0;
         v_flex()
             .w(px(256.))
             .h_full()
             .min_w(px(220.))
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().sidebar_border)
             .bg(cx.theme().sidebar)
-            .child(
+            .child({
+                let is_tables_selected = query_dock_tab
+                    == crate::ui::database_workspace::QueryDockTab::Results
+                    && !sql_console_expanded;
+                let is_sql_selected = sql_console_expanded;
                 v_flex()
                     .px_2()
                     .pt_2()
@@ -197,11 +203,12 @@ impl ObjectExplorer {
                             .h(px(26.))
                             .rounded_md()
                             .text_sm()
-                            .selected(
-                                query_dock_tab
-                                    == crate::ui::database_workspace::QueryDockTab::Results
-                                    && !sql_console_expanded,
-                            )
+                            .selected(is_tables_selected)
+                            .text_color(if is_tables_selected {
+                                cx.theme().sidebar_accent_foreground
+                            } else {
+                                cx.theme().foreground
+                            })
                             .child(
                                 h_flex()
                                     .w_full()
@@ -221,7 +228,12 @@ impl ObjectExplorer {
                             .h(px(26.))
                             .rounded_md()
                             .text_sm()
-                            .selected(sql_console_expanded)
+                            .selected(is_sql_selected)
+                            .text_color(if is_sql_selected {
+                                cx.theme().sidebar_accent_foreground
+                            } else {
+                                cx.theme().foreground
+                            })
                             .child(
                                 h_flex()
                                     .w_full()
@@ -234,8 +246,8 @@ impl ObjectExplorer {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_sql_editor(window, cx);
                             })),
-                    ),
-            )
+                    )
+            })
             .child(
                 v_flex()
                     .gap_1p5()
@@ -248,26 +260,26 @@ impl ObjectExplorer {
                                 .xsmall()
                                 .flex_1()
                                 .prefix(Icon::new(IconName::Search))
-                                .suffix(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            Button::new("apply-table-filter")
+                                .suffix({
+                                    let mut suffix = h_flex().items_center().gap_1();
+                                    if has_search {
+                                        suffix = suffix.child(
+                                            Button::new("clear-table-search")
                                                 .ghost()
                                                 .xsmall()
-                                                .icon(IconName::Search)
-                                                .tooltip("Apply object search")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.apply_table_filter(cx)
+                                                .icon(IconName::Close)
+                                                .tooltip("Clear object search")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.clear_table_search(window, cx);
                                                 })),
-                                        )
-                                        .child(filter_menu(
-                                            filter_count,
-                                            self.schemas.clone(),
-                                            workspace.clone(),
-                                        )),
-                                ),
+                                        );
+                                    }
+                                    suffix.child(filter_menu(
+                                        filter_count,
+                                        self.schemas.clone(),
+                                        workspace.clone(),
+                                    ))
+                                }),
                         ),
                     )
                     .child(render_filter_chips(
@@ -328,11 +340,17 @@ impl ObjectExplorer {
                     .child(render_loading(cx))
                     .into_any_element()
             } else {
-                let content = div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .px_2()
-                    .child(self.render_grouped_tables(cx, workspace.clone(), selected_table));
+                let content =
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .px_2()
+                        .child(self.render_grouped_tables(
+                            cx,
+                            workspace.clone(),
+                            selected_table,
+                            has_active_filters,
+                        ));
                 if self.table_count == 0 {
                     content.into_any_element()
                 } else {
@@ -434,21 +452,41 @@ impl ObjectExplorer {
         cx: &mut Context<DatabaseWorkspace>,
         workspace: Entity<DatabaseWorkspace>,
         selected_table: Option<&(String, String)>,
+        has_active_filters: bool,
     ) -> gpui_kit::AnyElement {
         if self.table_count == 0 {
-            return v_flex()
+            let mut empty = v_flex()
                 .items_center()
                 .gap_2()
                 .py_12()
                 .child(IconName::Folder)
-                .child(div().text_sm().child("No tables match these filters."))
+                .child(div().text_sm().child(if has_active_filters {
+                    "No tables match these filters."
+                } else {
+                    "No tables or views found."
+                }))
                 .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Try clearing a filter or searching by name."),
-                )
-                .into_any_element();
+                        .child(if has_active_filters {
+                            "Try clearing a filter or searching by name."
+                        } else {
+                            "Switch databases or refresh to load objects."
+                        }),
+                );
+            if has_active_filters {
+                empty = empty.child(
+                    Button::new("clear-all-object-filters")
+                        .outline()
+                        .xsmall()
+                        .label("Clear filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_all_object_filters(window, cx);
+                        })),
+                );
+            }
+            return empty.into_any_element();
         }
         let rows = self.visible_rows.clone();
         let workspace_for_rows = workspace.clone();

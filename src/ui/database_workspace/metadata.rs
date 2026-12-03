@@ -117,13 +117,10 @@ pub(crate) fn finish_connection(
             workspace.server_version = None;
             workspace.active_database = None;
             workspace.available_databases = Vec::new();
-            workspace.notice = Some(
-                Notice::error(
-                    "Connection failed",
-                    "Could not establish a PostgreSQL connection.",
-                )
-                .with_detail(error.message),
-            );
+            let summary =
+                crate::infrastructure::postgres::classify_connection_error(&error.message);
+            workspace.notice =
+                Some(Notice::error(summary.title, summary.message).with_detail(error.message));
         }
     }
     cx.notify();
