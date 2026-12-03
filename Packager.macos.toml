@@ -1,6 +1,6 @@
 name = "tableX"
 product-name = "tableX"
-version = "0.0.1"
+version = "0.0.2"
 identifier = "io.tablex.app"
 description = "A desktop PostgreSQL database management application"
 binaries = [{ path = "tableX", main = true }]

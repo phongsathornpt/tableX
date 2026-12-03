@@ -16,13 +16,13 @@ The installer supports Apple Silicon and Intel Macs, plus x86_64 and ARM64 Linux
 curl -fsSL https://raw.githubusercontent.com/phongsathornpt/tableX/main/install.sh | sh
 ```
 
-To pin a specific release tag (for example `v0.0.1`), pass `--version` or
+To pin a specific release tag (for example `v0.0.2`), pass `--version` or
 `TABLEX_VERSION` (you can also download `install.sh` directly from a GitHub
 Release's assets, customize `--bin-dir` / `TABLEX_BIN_DIR`, or remove an install
 with `--uninstall`):
 
 ```sh
-curl -fsSL https://github.com/phongsathornpt/tableX/releases/download/v0.0.1/install.sh | sh -s -- --version v0.0.1
+curl -fsSL https://github.com/phongsathornpt/tableX/releases/download/v0.0.2/install.sh | sh -s -- --version v0.0.2
 ```
 
 The script checks the downloaded archive against the release's `SHA256SUMS`
