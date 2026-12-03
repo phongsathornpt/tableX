@@ -203,7 +203,7 @@ if [ "$platform" = macos ]; then
   applications_dir="$HOME/Applications"
   mkdir -p "$applications_dir" "$bin_dir"
   app_name=$(basename "$app_path")
-  rm -rf "$applications_dir/$app_name"
+  rm -rf "${applications_dir:?}/${app_name:?}"
   ditto "$app_path" "$applications_dir/$app_name"
   cat > "$bin_dir/tableX" <<EOF
 #!/bin/sh
