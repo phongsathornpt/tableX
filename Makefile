@@ -58,6 +58,11 @@ verify: fmt-check check clippy test
 tag:
 	@version="$$(awk -F '"' '/^\[package\]$$/ { in_package=1; next } /^\[/ { in_package=0 } in_package && /^version = / { print $$2; exit }' Cargo.toml)"; \
 	test -n "$$version" || { echo 'Could not read package version from Cargo.toml' >&2; exit 1; }; \
+	for cfg in Packager.linux.toml Packager.macos.toml; do \
+		pkg_ver="$$(awk -F '"' '/^version = / { print $$2; exit }' "$$cfg")"; \
+		test "$$pkg_ver" = "$$version" || { echo "$$cfg version ($$pkg_ver) does not match Cargo.toml ($$version)" >&2; exit 1; }; \
+	done; \
+	sh -n install.sh; \
 	tag="v$$version"; \
 	if git rev-parse -q --verify "refs/tags/$$tag" >/dev/null; then \
 		echo "Tag $$tag already exists" >&2; exit 1; \

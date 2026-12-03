@@ -22,6 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -45,6 +46,22 @@ jobs:
       - run: cargo check --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check installer syntax and metadata versions
+        run: |
+          sh -n install.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh install.sh
+          fi
+          python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.toml", "rb") as f:
+              cargo_ver = tomllib.load(f)["package"]["version"]
+          for cfg in ("Packager.linux.toml", "Packager.macos.toml"):
+              with open(cfg, "rb") as f:
+                  pkg_ver = tomllib.load(f)["version"]
+              assert pkg_ver == cargo_ver, f"{cfg} version {pkg_ver!r} != Cargo.toml {cargo_ver!r}"
+          PY
 
   package:
     name: Package ${{ matrix.name }}
@@ -65,20 +82,39 @@ jobs:
             os: ubuntu-24.04
             asset: linux-x86_64
             kind: linux
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            asset: linux-aarch64
+            kind: linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Verify tag matches package version
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache cargo-packager
+        id: cache-packager
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-packager
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-packager-0.11.8
+      - name: Verify package versions match tag
         env:
           TAG_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: |
-          cargo_version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
-          test "${TAG_NAME#v}" = "$cargo_version" || {
-            echo "Tag $TAG_NAME must match Cargo.toml version $cargo_version (expected v$cargo_version)"
-            exit 1
-          }
+          python3 - <<'PY'
+          import os, tomllib
+
+          with open("Cargo.toml", "rb") as f:
+              cargo_ver = tomllib.load(f)["package"]["version"]
+          for cfg in ("Packager.linux.toml", "Packager.macos.toml"):
+              with open(cfg, "rb") as f:
+                  pkg_ver = tomllib.load(f)["version"]
+              assert pkg_ver == cargo_ver, f"{cfg} version {pkg_ver!r} != Cargo.toml {cargo_ver!r}"
+          if os.environ.get("IS_TAG") == "true":
+              tag_ver = os.environ["TAG_NAME"].removeprefix("v")
+              assert tag_ver == cargo_ver, f"Tag {os.environ['TAG_NAME']} != Cargo.toml {cargo_ver}"
+          PY
       - name: Install Linux native build dependencies
         if: matrix.kind == 'linux'
         run: |
@@ -99,11 +135,13 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             pkg-config
+      - name: Install cargo-packager
+        if: steps.cache-packager.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --locked --version 0.11.8
       - name: Build Linux package
         if: matrix.kind == 'linux'
         run: |
           cargo build --locked --release
-          cargo install cargo-packager --locked --version 0.11.8
           cargo packager --release --config Packager.linux.toml
           mkdir -p dist/release-assets
           install -m 0755 target/release/tableX dist/release-assets/tableX
@@ -120,11 +158,12 @@ jobs:
           deb_file="$(find dist -maxdepth 1 -type f -name '*.deb' -print -quit)"
           test -n "$deb_file"
           mv "$deb_file" "dist/tablex-${{ matrix.asset }}.deb"
+          tar -tzf "dist/tablex-${{ matrix.asset }}.tar.gz" | grep -qx "tableX"
+          dpkg-deb --info "dist/tablex-${{ matrix.asset }}.deb"
       - name: Build macOS packages
         if: matrix.kind == 'macos'
         run: |
           cargo build --locked --release
-          cargo install cargo-packager --locked --version 0.11.8
           cargo packager --release --config Packager.macos.toml
           mkdir -p dist/release-assets
           app_path="$(find dist -maxdepth 2 -type d -name '*.app' -print -quit)"

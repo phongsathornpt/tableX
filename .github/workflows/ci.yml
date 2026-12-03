@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-checks:
+    name: Rust Checks (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
+      - run: cargo fmt -- --check
+      - run: cargo check --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  installer-checks:
+    name: Installer & Release Metadata Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check version parity across Cargo.toml and Packager configs
+        run: |
+          python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.toml", "rb") as f:
+              cargo_ver = tomllib.load(f)["package"]["version"]
+          for cfg in ("Packager.linux.toml", "Packager.macos.toml"):
+              with open(cfg, "rb") as f:
+                  pkg_ver = tomllib.load(f)["version"]
+              assert pkg_ver == cargo_ver, f"{cfg} version {pkg_ver!r} != Cargo.toml {cargo_ver!r}"
+          print(f"Verified package version: {cargo_ver}")
+          PY
+      - name: Check shell syntax and lint install.sh
+        run: |
+          sh -n install.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh install.sh
+          fi
+      - name: Smoke test install.sh (Linux stub)
+        run: |
+          sh -eu <<'TEST'
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          release="$root/release"
+          home="$root/home with spaces"
+          stub="$root/stub"
+          asset_dir="$root/asset"
+          mkdir -p "$release" "$home" "$stub" "$asset_dir"
+
+          printf '#!/bin/sh\necho fake tableX\n' > "$asset_dir/tableX"
+          chmod 0755 "$asset_dir/tableX"
+
+          for arch in x86_64 aarch64; do
+            tar -C "$asset_dir" -czf "$release/tablex-linux-${arch}.tar.gz" tableX
+          done
+          ( cd "$release" && sha256sum tablex-* > SHA256SUMS )
+
+          cat > "$stub/curl" <<'STUB'
+          #!/bin/sh
+          set -eu
+          out=; url=; prev=
+          for arg in "$@"; do
+            case "$prev" in -o) out=$arg ;; esac
+            case "$arg" in https://*) url=$arg ;; esac
+            prev=$arg
+          done
+          file=${url##*/}
+          src=${TABLEX_STUB_RELEASE:?}/$file
+          [ -f "$src" ] || exit 22
+          cp "$src" "$out"
+          STUB
+          chmod 0755 "$stub/curl"
+
+          HOME="$home" XDG_DATA_HOME="$home/xdg" TABLEX_STUB_RELEASE="$release" PATH="$stub:$PATH" \
+            sh ./install.sh --version 0.0.1
+
+          test -x "$home/.local/bin/tableX"
+          grep -Fq "Exec=\"$home/.local/bin/tableX\"" "$home/xdg/applications/tablex.desktop"
+
+          HOME="$home" XDG_DATA_HOME="$home/xdg" PATH="$stub:$PATH" \
+            sh ./install.sh --uninstall
+          test ! -e "$home/.local/bin/tableX"
+          test ! -e "$home/xdg/applications/tablex.desktop"
+          TEST
