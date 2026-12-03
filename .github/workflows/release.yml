@@ -199,12 +199,16 @@ jobs:
           cp install.sh dist/install.sh
           cd dist
           sha256sum tablex-* > SHA256SUMS
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=(--verify-tag --generate-notes)
-          case "${GITHUB_REF_NAME}" in
-            *-alpha*|*-beta*|*-rc*) args+=(--prerelease) ;;
-          esac
-          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            args=(--verify-tag --generate-notes)
+            case "${GITHUB_REF_NAME}" in
+              *-alpha*|*-beta*|*-rc*) args+=(--prerelease) ;;
+            esac
+            gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
+          fi
